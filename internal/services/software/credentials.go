@@ -146,6 +146,7 @@ func RestoreInstalledParameters(params *input.InstallParams, explicit map[string
 		normalized := componentstate.NormalizeParameterName(key)
 		if normalized == "" || strings.TrimSpace(value) == "" ||
 			componentstate.IsSensitiveParameter(normalized) ||
+			isInstallResourceParameter(normalized) ||
 			scriptregistry.IsServerOwnedInstallParameterName(normalized) ||
 			compactInstallParameterName(normalized) == "softwareversion" ||
 			compactInstallParameterName(normalized) == "version" ||

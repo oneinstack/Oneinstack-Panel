@@ -32,6 +32,9 @@ import (
 type InstallParameterError struct {
 	Field   string
 	Message string
+	// Set only for resource checks whose messages contain server-owned labels
+	// and validated numbers. Other diagnostics keep the existing redaction.
+	resourceMessageEN string
 }
 
 func (e *InstallParameterError) Error() string {
@@ -61,6 +64,9 @@ func (e *InstallParameterError) UserMessage() string {
 func (e *InstallParameterError) InstallationMessage() string {
 	if e == nil {
 		return ""
+	}
+	if e.resourceMessageEN != "" {
+		return e.Message
 	}
 
 	field := strings.TrimSpace(e.Field)
@@ -238,6 +244,9 @@ func (e *InstallParameterError) PhpMyAdminWebRouteCode() string {
 
 func (e *InstallParameterError) InstallationMessageForLocale(locale string) string {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "en") {
+		if e.resourceMessageEN != "" {
+			return e.resourceMessageEN
+		}
 		switch strings.TrimSpace(e.Message) {
 		case "Redis password must contain 8-128 characters":
 			return "Redis password must contain 8-128 characters. Update the password and retry."
@@ -437,6 +446,9 @@ func (installer *Installer) resolveInstallParams(ctx context.Context, params *in
 		return nil, err
 	}
 	installer.setScriptParams(scriptInfo, params)
+	if err := validateResourceFields(ctx, params, scriptInfo); err != nil {
+		return nil, err
+	}
 	if err := preparePhpMyAdminWebRoute(ctx, scriptInfo); err != nil {
 		return nil, err
 	}

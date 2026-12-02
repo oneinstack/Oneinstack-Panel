@@ -17,6 +17,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func InstallAdvice(c *gin.Context) {
+	var request softwareService.InstallAdviceRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		core.HandleError(c, core.NewError(core.ErrInvalidParameter, "安装建议参数无效"))
+		return
+	}
+	advice, err := softwareService.GetInstallAdvice(c.Request.Context(), request)
+	if err != nil {
+		core.HandleError(c, core.NewError(core.ErrBadRequest, err.Error()))
+		return
+	}
+	core.HandleSuccess(c, advice)
+}
+
 func RunInstallation(c *gin.Context) {
 	var req input.InstallParams
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -96,6 +110,12 @@ func RunOfflineInstallation(c *gin.Context) {
 	parameters := make(map[string]string)
 	for _, key := range []string{
 		"default-maxretry",
+		"redis-maxmemory-mib",
+		"mysql-buffer-pool-mib",
+		"php-fpm-max-children",
+		"php-fpm-start-servers",
+		"php-fpm-min-spare",
+		"php-fpm-max-spare",
 		"default-findtime",
 		"default-bantime",
 		"ignore-ip",

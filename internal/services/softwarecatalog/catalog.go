@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"oneinstack/config"
@@ -135,12 +136,15 @@ func decodeManageScopes(contents string) []string {
 }
 
 type Manager struct {
-	config     config.ScriptCenter
-	instanceID string
-	db         *gorm.DB
-	client     *http.Client
-	baseURL    *url.URL
-	now        func() time.Time
+	rulesMu      sync.Mutex
+	rules        resourceDocument
+	rulesExpires time.Time
+	config       config.ScriptCenter
+	instanceID   string
+	db           *gorm.DB
+	client       *http.Client
+	baseURL      *url.URL
+	now          func() time.Time
 }
 
 func New(centerConfig config.ScriptCenter, db *gorm.DB) (*Manager, error) {

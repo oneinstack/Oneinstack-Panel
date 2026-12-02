@@ -107,6 +107,9 @@ func (installer *Installer) install(ctx context.Context, params *input.InstallPa
 	return installer.scriptManager.ExecuteScript(scriptInfo, params, async)
 }
 
+// Compiling web-stack services on the same host shares disk and memory.
+var webStackInstallSlot = make(chan struct{}, 1)
+
 // InstallTask executes an installation synchronously under the durable task
 // runner. Progress is emitted at action boundaries and through the component
 // script's optional FD 3 JSON stream.
@@ -116,6 +119,14 @@ func (installer *Installer) InstallTask(
 	logPath string,
 	observer script.ExecutionObserver,
 ) (string, error) {
+	if params != nil && (params.Key == "redis" || params.Key == "php" || params.Key == "db" || params.Key == "mysql") {
+		select {
+		case webStackInstallSlot <- struct{}{}:
+			defer func() { <-webStackInstallSlot }()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 	if err := reconcileStalePhpMyAdminStateForInstall(params); err != nil {
 		return "", err
 	}

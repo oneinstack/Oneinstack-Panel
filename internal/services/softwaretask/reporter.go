@@ -274,7 +274,7 @@ func (r *Reporter) setPhase(phase string, phaseProgress *int, message, code stri
 	if phaseProgress != nil {
 		progress = spec.start + ((spec.end - spec.start) * *phaseProgress / 100)
 	}
-	return r.publishLocked(taskUpdate{
+	return r.publishWithRetryLocked(taskUpdate{
 		status:        spec.status,
 		phase:         phase,
 		phaseProgress: phaseProgress,
@@ -327,23 +327,28 @@ func (r *Reporter) finishWithRecovery(status, errorCode, message, recoveryStatus
 		code:      errorCode,
 		message:   message,
 	}
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * 100 * time.Millisecond)
-		}
-		err = r.publishLocked(update, event)
-		if err == nil {
-			break
-		}
-	}
-	if err != nil {
+	if err := r.publishWithRetryLocked(update, event); err != nil {
 		return err
 	}
 	if status != models.SoftwareTaskStatusSucceeded {
 		return r.manager.clearTaskSecret(r.taskID)
 	}
 	return nil
+}
+
+// A concurrent writer can invalidate the SQLite snapshot between reading
+// the task and saving its next phase. Retry the complete transaction.
+func (r *Reporter) publishWithRetryLocked(update taskUpdate, event eventData) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 100 * time.Millisecond)
+		}
+		if err = r.publishLocked(update, event); err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 type taskUpdate struct {
