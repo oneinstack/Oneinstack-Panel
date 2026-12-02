@@ -485,6 +485,17 @@ func (service *Service) seedBuiltin() error {
 }
 
 func (service *Service) LoadUserAccess(userID int64) (*UserAccess, error) {
+	access, err := service.LoadUserPermissions(userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := service.LoadUserMenu(access); err != nil {
+		return nil, err
+	}
+	return access, nil
+}
+
+func (service *Service) LoadUserPermissions(userID int64) (*UserAccess, error) {
 	if service.db == nil {
 		return nil, errors.New("database is not initialized")
 	}
@@ -492,28 +503,49 @@ func (service *Service) LoadUserAccess(userID int64) (*UserAccess, error) {
 	if err := service.db.Select("id", "username", "is_admin").First(&user, userID).Error; err != nil {
 		return nil, err
 	}
+	rows, err := service.userRoleRows([]int64{userID})
+	if err != nil {
+		return nil, err
+	}
+	return buildUserPermissions(user, rows[userID]), nil
+}
+
+type userRoleRow struct {
+	UserID          int64
+	RoleCode        string
+	RoleName        string
+	RoleDescription string
+	RoleBuiltin     bool
+	PermissionCode  string
+}
+
+func (service *Service) userRoleRows(userIDs []int64) (map[int64][]userRoleRow, error) {
+	byUser := make(map[int64][]userRoleRow, len(userIDs))
+	if len(userIDs) == 0 {
+		return byUser, nil
+	}
+	var rows []userRoleRow
+	if err := service.db.Table("user_roles AS ur").
+		Select("ur.user_id", "r.code AS role_code", "r.name AS role_name", "r.description AS role_description", "r.builtin AS role_builtin", "p.code AS permission_code").
+		Joins("JOIN roles r ON r.id = ur.role_id").
+		Joins("LEFT JOIN role_permissions rp ON rp.role_id = r.id").
+		Joins("LEFT JOIN permissions p ON p.id = rp.permission_id").
+		Where("ur.user_id IN ?", userIDs).
+		Order("r.code ASC, p.code ASC").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, item := range rows {
+		byUser[item.UserID] = append(byUser[item.UserID], item)
+	}
+	return byUser, nil
+}
+
+func buildUserPermissions(user models.User, rows []userRoleRow) *UserAccess {
 	access := &UserAccess{
 		UserID:        user.ID,
 		Username:      user.Username,
 		PermissionSet: make(map[string]struct{}),
-	}
-	type row struct {
-		RoleCode        string
-		RoleName        string
-		RoleDescription string
-		RoleBuiltin     bool
-		PermissionCode  string
-	}
-	var rows []row
-	if err := service.db.Table("user_roles AS ur").
-		Select("r.code AS role_code", "r.name AS role_name", "r.description AS role_description", "r.builtin AS role_builtin", "p.code AS permission_code").
-		Joins("JOIN roles r ON r.id = ur.role_id").
-		Joins("LEFT JOIN role_permissions rp ON rp.role_id = r.id").
-		Joins("LEFT JOIN permissions p ON p.id = rp.permission_id").
-		Where("ur.user_id = ?", userID).
-		Order("r.code ASC, p.code ASC").
-		Scan(&rows).Error; err != nil {
-		return nil, err
 	}
 	roleMap := make(map[string]*RoleSummary)
 	for _, item := range rows {
@@ -571,12 +603,16 @@ func (service *Service) LoadUserAccess(userID int64) (*UserAccess, error) {
 	}
 	access.Permissions = mapKeys(access.PermissionSet)
 	access.CanApprove = access.HasPermission(PermissionApprovalReview) && access.HasPermission(PermissionApprovalExecute)
+	return access
+}
+
+func (service *Service) LoadUserMenu(access *UserAccess) error {
 	menus, err := service.loadMenuTree()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	access.MenuTree = filterMenuTree(menus, access.PermissionSet, access.IsSuperAdmin)
-	return access, nil
+	return nil
 }
 
 var legacyAliases = map[string][]string{
@@ -729,15 +765,20 @@ func (service *Service) ListUsers(page, pageSize int, keyword string) (*UserList
 		return nil, err
 	}
 	var users []models.User
-	if err := query.Order("id ASC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&users).Error; err != nil {
+	if err := query.Select("id", "username", "is_admin", "must_change_password", "password_change_reason", "create_time").Order("id ASC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&users).Error; err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(users))
+	for _, user := range users {
+		ids = append(ids, user.ID)
+	}
+	rows, err := service.userRoleRows(ids)
+	if err != nil {
 		return nil, err
 	}
 	items := make([]UserListItem, 0, len(users))
 	for _, user := range users {
-		access, err := service.LoadUserAccess(user.ID)
-		if err != nil {
-			return nil, err
-		}
+		access := buildUserPermissions(user, rows[user.ID])
 		items = append(items, UserListItem{
 			ID:                   user.ID,
 			Username:             user.Username,

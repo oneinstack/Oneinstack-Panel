@@ -17,19 +17,30 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func Me(c *gin.Context) {
+func currentAccessWithMenu(c *gin.Context) (*accessservice.UserAccess, bool) {
 	access, ok := middleware.UserAccess(c)
 	if !ok {
 		core.HandleError(c, core.NewError(core.ErrUnauthorized, "登录状态无效"))
+		return nil, false
+	}
+	if err := accessservice.NewService(app.DB()).LoadUserMenu(access); err != nil {
+		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取菜单失败"))
+		return nil, false
+	}
+	return access, true
+}
+
+func Me(c *gin.Context) {
+	access, ok := currentAccessWithMenu(c)
+	if !ok {
 		return
 	}
 	core.HandleSuccess(c, buildMeResponse(c.GetString("locale"), access))
 }
 
 func Matrix(c *gin.Context) {
-	access, ok := middleware.UserAccess(c)
+	access, ok := currentAccessWithMenu(c)
 	if !ok {
-		core.HandleError(c, core.NewError(core.ErrUnauthorized, "登录状态无效"))
 		return
 	}
 	matrix := middleware.BuildAuthorizationMatrix(access)

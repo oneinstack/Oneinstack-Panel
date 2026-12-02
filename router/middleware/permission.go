@@ -221,7 +221,7 @@ func LoadAuthorizationContext() gin.HandlerFunc {
 			writeAPIError(c, http.StatusServiceUnavailable, core.ErrPermissionUnavailable, "权限服务不可用，请稍后重试", "服务端数据库未初始化，无法加载当前用户权限。")
 			return
 		}
-		access, err := accessservice.NewService(database).LoadUserAccess(userID)
+		access, err := accessservice.NewService(database).LoadUserPermissions(userID)
 		if err != nil {
 			mode, _ := c.Get(ContextAuthMode)
 			if mode == AuthModeTicket || errors.Is(err, gorm.ErrRecordNotFound) {
