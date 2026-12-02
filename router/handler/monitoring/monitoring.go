@@ -126,7 +126,7 @@ func History(c *gin.Context) {
 		writeBadRequest(c, err)
 		return
 	}
-	result, err := manager.History(from, to)
+	result, err := manager.HistoryContext(c.Request.Context(), from, to)
 	writeResult(c, result, err)
 }
 

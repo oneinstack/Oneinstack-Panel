@@ -13,6 +13,7 @@ import (
 
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -97,30 +98,106 @@ func newPasswordStrengthError(message string) error {
 	return &PasswordStrengthError{message: message}
 }
 
+// A dashboard response is a read-only host sample shared by all viewers. Active
+// dashboards can use the last sample while one refresh is in progress. After
+// an idle period the first reader waits for a fresh sample again.
+type snapshotCache[T any] struct {
+	mu        sync.Mutex
+	value     T
+	sampledAt time.Time
+	pending   *snapshotRead[T]
+}
+
+type snapshotRead[T any] struct {
+	done  chan struct{}
+	value T
+	err   error
+}
+
+func (cache *snapshotCache[T]) read(fresh, maxAge time.Duration, collect func() (T, error)) (T, error) {
+	cache.mu.Lock()
+	age := time.Since(cache.sampledAt)
+	value := cache.value
+	if age < fresh {
+		cache.mu.Unlock()
+		return value, nil
+	}
+	call := cache.pending
+	if call == nil {
+		call = &snapshotRead[T]{done: make(chan struct{})}
+		cache.pending = call
+		go func() {
+			call.value, call.err = collect()
+			cache.mu.Lock()
+			if call.err == nil {
+				cache.value, cache.sampledAt = call.value, time.Now()
+			}
+			cache.pending = nil
+			close(call.done)
+			cache.mu.Unlock()
+		}()
+	}
+	cache.mu.Unlock()
+	if age < maxAge {
+		return value, nil
+	}
+	<-call.done
+	return call.value, call.err
+}
+
+var (
+	monitorSnapshot     snapshotCache[map[string]interface{}]
+	infoSnapshot        snapshotCache[*output.SystemInfo]
+	cpuHardwareSnapshot snapshotCache[cpuHardware]
+)
+
+type cpuHardware struct {
+	info              []cpu.InfoStat
+	logical, physical int
+}
+
+func collectCPUHardware() (cpuHardware, error) {
+	var hardware cpuHardware
+	var err error
+	if hardware.info, err = cpu.Info(); err != nil {
+		return hardware, fmt.Errorf("collect CPU information: %w", err)
+	}
+	if hardware.logical, err = cpu.Counts(true); err != nil {
+		return hardware, fmt.Errorf("collect logical CPU count: %w", err)
+	}
+	if hardware.physical, err = cpu.Counts(false); err != nil {
+		return hardware, fmt.Errorf("collect physical CPU count: %w", err)
+	}
+	return hardware, nil
+}
+
 func GetSystemMonitor() (map[string]interface{}, error) {
-	ls, err := GetNetIOCounters()
-	if err != nil {
-		return nil, err
+	return monitorSnapshot.read(4*time.Second, 10*time.Second, collectSystemMonitor)
+}
+
+func collectSystemMonitor() (map[string]interface{}, error) {
+	var network []output.NetworkStats
+	var netErr error
+	var sampling sync.WaitGroup
+	sampling.Go(func() { network, netErr = GetNetIOCounters() })
+	disks, diskErr := GetDiskIOCounters()
+	sampling.Wait()
+	if netErr != nil {
+		return nil, netErr
 	}
-	ds, err := GetDiskIOCounters()
-	if err != nil {
-		return nil, err
+	if diskErr != nil {
+		return nil, diskErr
 	}
-	res := map[string]interface{}{
-		"network": ls,
-		"disk":    ds,
-	}
-	return res, nil
+	return map[string]interface{}{"network": network, "disk": disks}, nil
 }
 
 func GetNetIOCounters() ([]output.NetworkStats, error) {
-	// Get initial network IO counters
 	initialStats, err := getNetIOCounters()
 	if err != nil {
 		return nil, err
 	}
-
-	time.Sleep(100 * time.Millisecond) // Wait for 2 seconds to measure speed
+	started := time.Now()
+	time.Sleep(100 * time.Millisecond)
 	totalBytesSent := uint64(0)
 	totalBytesRecv := uint64(0)
 	totalPacketsSent := uint64(0)
@@ -146,7 +223,7 @@ func GetNetIOCounters() ([]output.NetworkStats, error) {
 	}
 
 	// Calculate the speed
-	speeds, allSpeed, err := calculateSpeed(initialStats, updatedStats, 100*time.Millisecond)
+	speeds, allSpeed, err := calculateSpeed(initialStats, updatedStats, time.Since(started))
 	if err != nil {
 		return nil, err
 	}
@@ -174,22 +251,20 @@ func GetNetIOCounters() ([]output.NetworkStats, error) {
 }
 
 func GetDiskIOCounters() ([]*output.DiskIOSpeed, error) {
-	// Get initial disk IO counters
 	initialStats, err := getDiskIOCounters()
 	if err != nil {
 		return nil, err
 	}
+	started := time.Now()
+	time.Sleep(500 * time.Millisecond)
 
-	time.Sleep(500 * time.Millisecond) // Wait for 2 seconds to measure speed
-
-	// Get updated disk IO counters
 	updatedStats, err := getDiskIOCounters()
 	if err != nil {
 		return nil, err
 	}
 
 	// Calculate the speed and latency
-	speeds, allSpeed, err := calculateDiskIOSpeed(initialStats, updatedStats, 500*time.Millisecond)
+	speeds, allSpeed, err := calculateDiskIOSpeed(initialStats, updatedStats, time.Since(started))
 	if err != nil {
 		return nil, err
 	}
@@ -200,14 +275,18 @@ func GetDiskIOCounters() ([]*output.DiskIOSpeed, error) {
 
 // GetSystemInfo 获取系统信息和磁盘使用情况
 func GetSystemInfo() (*output.SystemInfo, error) {
+	return infoSnapshot.read(4*time.Second, 10*time.Second, collectSystemInfo)
+}
+
+func collectSystemInfo() (*output.SystemInfo, error) {
 	info, err := host.Info()
 	if err != nil {
 		return nil, fmt.Errorf("collect host information: %w", err)
 	}
 	// CPU Info
-	cpuInfo, err := cpu.Info()
+	hardware, err := cpuHardwareSnapshot.read(5*time.Minute, 5*time.Minute, collectCPUHardware)
 	if err != nil {
-		return nil, fmt.Errorf("collect CPU information: %w", err)
+		return nil, err
 	}
 	// CPU Usage and capacity. CPU capacity is represented by logical cores so
 	// that used/available values remain meaningful on hosts with SMT enabled.
@@ -218,14 +297,6 @@ func GetSystemInfo() (*output.SystemInfo, error) {
 	if len(cpuPercent) == 0 {
 		return nil, fmt.Errorf("cpu usage is unavailable")
 	}
-	logicalCores, err := cpu.Counts(true)
-	if err != nil {
-		return nil, fmt.Errorf("collect logical CPU count: %w", err)
-	}
-	physicalCores, err := cpu.Counts(false)
-	if err != nil {
-		return nil, fmt.Errorf("collect physical CPU count: %w", err)
-	}
 	usedPercent := cpuPercent[0]
 	if usedPercent < 0 {
 		usedPercent = 0
@@ -233,7 +304,7 @@ func GetSystemInfo() (*output.SystemInfo, error) {
 	if usedPercent > 100 {
 		usedPercent = 100
 	}
-	totalCores := float64(logicalCores)
+	totalCores := float64(hardware.logical)
 	usedCores := totalCores * usedPercent / 100
 
 	// Memory Info
@@ -270,15 +341,15 @@ func GetSystemInfo() (*output.SystemInfo, error) {
 	}
 	sysinfo := &output.SystemInfo{
 		HostInfo: info,
-		CPUInfo:  cpuInfo,
+		CPUInfo:  hardware.info,
 		CPU:      cpuPercent,
 		CPUSummary: &output.CPUSummary{
 			Total:         totalCores,
 			Used:          usedCores,
 			Available:     totalCores - usedCores,
 			UsedPercent:   usedPercent,
-			LogicalCores:  logicalCores,
-			PhysicalCores: physicalCores,
+			LogicalCores:  hardware.logical,
+			PhysicalCores: hardware.physical,
 		},
 		Memory:        vmem,
 		DiskUsage:     diskUsages,
@@ -311,6 +382,9 @@ func calculateSpeed(oldStats, newStats []*output.NetStats, duration time.Duratio
 	allSpeed.SentRate = 0.0
 	allSpeed.RecvRate = 0.0
 
+	if len(oldStats) != len(newStats) {
+		return nil, nil, errors.New("network interfaces changed while sampling")
+	}
 	speeds := make([]*output.NetSpeed, len(oldStats))
 	for i, oldStat := range oldStats {
 		newStat := newStats[i]
@@ -361,6 +435,9 @@ func calculateDiskIOSpeed(oldStats, newStats []*output.DiskIOStats, duration tim
 	allSpeed.WriteOpsPerSec = 0.0
 	allSpeed.AvgIoLatency = 0.0
 
+	if len(oldStats) != len(newStats) {
+		return nil, nil, errors.New("disks changed while sampling")
+	}
 	speeds := make([]*output.DiskIOSpeed, len(oldStats))
 	for _, oldStat := range oldStats {
 		found := false
@@ -454,7 +531,7 @@ func SystemInfo() (*output.PanelSettings, error) {
 	if tx.Error != nil {
 		return nil, tx.Error
 	}
-	access, err := accessservice.NewService(app.DB()).LoadUserAccess(u.ID)
+	access, err := accessservice.NewService(app.DB()).LoadUserPermissions(u.ID)
 	if err != nil {
 		return nil, err
 	}

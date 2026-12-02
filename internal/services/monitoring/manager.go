@@ -629,6 +629,10 @@ func (manager *Manager) Metrics(from, to time.Time, limit int) ([]models.MetricS
 }
 
 func (manager *Manager) History(from, to time.Time) (*HistoryResponse, error) {
+	return manager.HistoryContext(context.Background(), from, to)
+}
+
+func (manager *Manager) HistoryContext(ctx context.Context, from, to time.Time) (*HistoryResponse, error) {
 	from = from.UTC().Truncate(time.Second)
 	to = to.UTC().Truncate(time.Second)
 	if from.IsZero() || to.IsZero() {
@@ -641,14 +645,17 @@ func (manager *Manager) History(from, to time.Time) (*HistoryResponse, error) {
 		return nil, errors.New("history range must not exceed 31 days")
 	}
 
-	query := manager.db.Order("captured_at ASC").Order("id ASC")
-	query = query.Where("captured_at >= ?", from)
-	query = query.Where("captured_at <= ?", to)
-
-	var samples []models.MetricSample
-	if err := query.Find(&samples).Error; err != nil {
+	rows, err := manager.db.WithContext(ctx).Model(&models.MetricSample{}).
+		Select(`captured_at, COALESCE(cpu_percent, 0), COALESCE(memory_percent, 0), COALESCE(disk_percent, 0),
+			COALESCE(load1, 0), COALESCE(load5, 0), COALESCE(load15, 0),
+			COALESCE(network_receive_bps, 0), COALESCE(network_send_bps, 0),
+			COALESCE(disk_read_bps, 0), COALESCE(disk_write_bps, 0)`).
+		Where("captured_at >= ? AND captured_at <= ?", from, to).
+		Order("captured_at ASC, id ASC").Rows()
+	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 
 	bucketSeconds := int64(math.Ceil(to.Sub(from).Seconds() / monitorHistoryTargetPoints))
 	if bucketSeconds < int64(time.Minute/time.Second) {
@@ -656,64 +663,56 @@ func (manager *Manager) History(from, to time.Time) (*HistoryResponse, error) {
 	}
 	bucketDuration := time.Duration(bucketSeconds) * time.Second
 	series := make([]HistorySeries, len(metricHistorySeriesDefinitions))
-	seriesByKey := make(map[string]*HistorySeries, len(metricHistorySeriesDefinitions))
-	for index, definition := range metricHistorySeriesDefinitions {
-		series[index] = HistorySeries{
-			Group: definition.Group,
-			Key:   definition.Key,
-			Label: definition.Label,
-			Unit:  definition.Unit,
-		}
-		seriesByKey[definition.Key] = &series[index]
+	for i, definition := range metricHistorySeriesDefinitions {
+		series[i] = HistorySeries{Group: definition.Group, Key: definition.Key, Label: definition.Label, Unit: definition.Unit}
 	}
 
-	type historyBucket struct {
-		start  time.Time
-		count  int
-		totals map[string]float64
+	// The index yields samples in chronological order, so only the current
+	// bucket needs to be kept in addition to the points returned to the UI.
+	totals := make([]float64, len(series))
+	var bucketStart time.Time
+	var sampleCount, bucketCount, count int
+	flush := func() {
+		if count == 0 {
+			return
+		}
+		for i := range series {
+			series[i].Points = append(series[i].Points, HistoryPoint{CapturedAt: bucketStart, Value: totals[i] / float64(count)})
+		}
+		bucketCount++
+		clear(totals)
+		count = 0
 	}
-
-	buckets := make([]historyBucket, 0)
-	var current *historyBucket
-	var currentStart time.Time
-	for index := range samples {
-		sample := &samples[index]
-		bucketOffset := int64(sample.CapturedAt.Sub(from) / bucketDuration)
-		if bucketOffset < 0 {
-			bucketOffset = 0
+	for rows.Next() {
+		var sample models.MetricSample
+		if err := rows.Scan(&sample.CapturedAt, &sample.CPUPercent, &sample.MemoryPercent, &sample.DiskPercent,
+			&sample.Load1, &sample.Load5, &sample.Load15, &sample.NetworkReceiveBPS, &sample.NetworkSendBPS,
+			&sample.DiskReadBPS, &sample.DiskWriteBPS); err != nil {
+			return nil, err
 		}
-		startAt := from.Add(time.Duration(bucketOffset) * bucketDuration)
-		if current == nil || !startAt.Equal(currentStart) {
-			buckets = append(buckets, historyBucket{
-				start:  startAt,
-				totals: make(map[string]float64, len(metricHistorySeriesDefinitions)),
-			})
-			current = &buckets[len(buckets)-1]
-			currentStart = startAt
+		start := from.Add(sample.CapturedAt.Sub(from) / bucketDuration * bucketDuration)
+		if !start.Equal(bucketStart) {
+			flush()
+			bucketStart = start
 		}
-		current.count++
-		for _, definition := range metricHistorySeriesDefinitions {
-			current.totals[definition.Key] += definition.Value(sample)
+		for i, definition := range metricHistorySeriesDefinitions {
+			totals[i] += definition.Value(&sample)
 		}
+		count++
+		sampleCount++
 	}
-
-	for _, bucket := range buckets {
-		for _, definition := range metricHistorySeriesDefinitions {
-			item := seriesByKey[definition.Key]
-			item.Points = append(item.Points, HistoryPoint{
-				CapturedAt: bucket.start,
-				Value:      bucket.totals[definition.Key] / float64(bucket.count),
-			})
-		}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
+	flush()
 
 	return &HistoryResponse{
 		Range: HistoryRange{
 			From:          from,
 			To:            to,
 			BucketSeconds: bucketSeconds,
-			SampleCount:   len(samples),
-			BucketCount:   len(buckets),
+			SampleCount:   sampleCount,
+			BucketCount:   bucketCount,
 		},
 		Series: series,
 	}, nil

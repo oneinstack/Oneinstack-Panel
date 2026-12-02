@@ -4,8 +4,8 @@ import "time"
 
 type JobExecution struct {
 	ID              uint      `gorm:"primaryKey" json:"id"`
-	CronJobID       uint      `gorm:"index" json:"cron_job_id"`
-	StartTime       time.Time `gorm:"not null" json:"start_time"`
+	CronJobID       uint      `gorm:"index:idx_job_execution_job_time,priority:1" json:"cron_job_id"`
+	StartTime       time.Time `gorm:"not null;index:idx_job_execution_job_time,priority:2" json:"start_time"`
 	EndTime         time.Time `gorm:"not null" json:"end_time"`
 	Status          string    `gorm:"type:varchar(20)" json:"status"` // running/success/failed
 	Trigger         string    `gorm:"type:varchar(16);not null;default:scheduled" json:"trigger"`
