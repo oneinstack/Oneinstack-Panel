@@ -1193,6 +1193,9 @@ func (m *Manager) run(item queuedTask) {
 	reporter := newReporter(m, task.ID)
 	resolvingMessage := "正在解析并校验" + operationLabel(task.Operation) + "脚本包"
 	if err := reporter.setPhase("resolving", nil, resolvingMessage, "package_resolving"); err != nil {
+		if finishErr := reporter.finish(models.SoftwareTaskStatusFailed, "TASK_STATE_UPDATE_FAILED", "无法保存任务启动状态，请重试"); finishErr != nil {
+			fmt.Printf("Persist software task %s start failure: %v\n", task.ID, finishErr)
+		}
 		return
 	}
 	item.request.TaskID = task.ID
