@@ -1306,6 +1306,10 @@ func certificateBindStageErrorDetail(err *certificateBindStageError) string {
 // into actionable text without exposing absolute paths or raw lower-level
 // errors through task APIs.
 func SafeCertificateErrorDetail(err error) string {
+	var validation *RequestValidationError
+	if errors.As(err, &validation) {
+		return validation.Message
+	}
 	if err == nil {
 		return "证书操作失败，请查看任务日志。"
 	}

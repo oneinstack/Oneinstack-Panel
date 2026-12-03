@@ -410,7 +410,7 @@ func catalogError(c *gin.Context, err error, message string) {
 		return
 	}
 	if strings.Contains(lower, "required") || strings.Contains(lower, "invalid") || strings.Contains(lower, "unsupported") || strings.Contains(lower, "cover") || strings.Contains(lower, "match") || strings.Contains(lower, "disabled") || strings.Contains(lower, "requires") {
-		core.HandleError(c, core.NewError(core.ErrBadRequest, err.Error()))
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrBadRequest, message, certificateService.SafeCertificateErrorDetail(err)))
 		return
 	}
 	core.HandleError(c, core.NewErrorWithDetail(core.ErrInternalError, message, certificateService.SafeCertificateErrorDetail(err)))

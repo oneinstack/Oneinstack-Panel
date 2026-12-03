@@ -210,6 +210,9 @@ func (catalog *Catalog) CreateUpload(options CreateCertificateOptions) (*models.
 		for _, ip := range leaf.IPAddresses {
 			values = append(values, ip.String())
 		}
+		if len(values) == 0 {
+			return nil, &RequestValidationError{Field: "domains", Message: "证书未包含 SAN 域名或 IP 地址，请上传包含 Subject Alternative Name 的证书"}
+		}
 		domains, err = normalizeManagedDomains(values)
 	}
 	if err != nil {
@@ -819,10 +822,10 @@ func normalizeManagedDomains(values []string) ([]string, error) {
 			continue
 		}
 		if len(domain) > 253 || strings.ContainsAny(domain, " \t\r\n") {
-			return nil, errors.New("certificate domain is invalid")
+			return nil, &RequestValidationError{Field: "domains", Message: "证书域名格式无效：域名总长度不能超过 253 字符，且不能包含空白"}
 		}
 		if net.ParseIP(strings.TrimPrefix(domain, "*.")) == nil && !strings.Contains(domain, ".") && !strings.HasPrefix(domain, "*.") {
-			return nil, fmt.Errorf("certificate domain %q is invalid", domain)
+			return nil, &RequestValidationError{Field: "domains", Message: "证书域名格式无效，请输入完整域名或 IP 地址"}
 		}
 		if _, ok := seen[domain]; ok {
 			continue
@@ -831,7 +834,7 @@ func normalizeManagedDomains(values []string) ([]string, error) {
 		result = append(result, domain)
 	}
 	if len(result) == 0 || len(result) > 100 {
-		return nil, errors.New("certificate requires between 1 and 100 domains")
+		return nil, &RequestValidationError{Field: "domains", Message: "证书需包含 1 到 100 个去重后的有效域名或 IP 地址"}
 	}
 	return result, nil
 }
@@ -897,6 +900,9 @@ func validateCertificateMaterial(certificatePEM, privateKeyPEM []byte, domains [
 	leaf, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
 		return nil, "", fmt.Errorf("parse certificate: %w", err)
+	}
+	if len(leaf.DNSNames) == 0 && len(leaf.IPAddresses) == 0 {
+		return nil, "", &RequestValidationError{Field: "domains", Message: "证书未包含 SAN 域名或 IP 地址，请上传包含 Subject Alternative Name 的证书"}
 	}
 	now := time.Now().UTC()
 	if leaf.NotAfter.Before(now) {
