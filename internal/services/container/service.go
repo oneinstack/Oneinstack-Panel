@@ -290,6 +290,7 @@ type ContainerCreateRequest struct {
 }
 
 type PortMapping struct {
+	HostIP                  string
 	HostPort, ContainerPort int
 	Protocol                string
 }
@@ -597,7 +598,7 @@ func (s *Service) CreateContainer(ctx context.Context, request ContainerCreateRe
 		if port.ContainerPort < 1 || port.ContainerPort > 65535 || port.HostPort < 0 || port.HostPort > 65535 {
 			return "", errors.New("端口映射无效")
 		}
-		protocol := port.Protocol
+		protocol := strings.ToLower(strings.TrimSpace(port.Protocol))
 		if protocol == "" {
 			protocol = "tcp"
 		}
@@ -607,6 +608,9 @@ func (s *Service) CreateContainer(ctx context.Context, request ContainerCreateRe
 		mapping := fmt.Sprintf("%d:%d/%s", port.HostPort, port.ContainerPort, protocol)
 		if port.HostPort == 0 {
 			mapping = fmt.Sprintf("%d/%s", port.ContainerPort, protocol)
+		}
+		if port.HostIP != "" {
+			mapping = net.JoinHostPort(port.HostIP, strconv.Itoa(port.HostPort)) + fmt.Sprintf(":%d/%s", port.ContainerPort, protocol)
 		}
 		args = append(args, "-p", mapping)
 	}
@@ -663,7 +667,53 @@ func (s *Service) CreateContainer(ctx context.Context, request ContainerCreateRe
 	}
 	args = append(args, image)
 	args = append(args, request.Command...)
-	return s.run(ctx, args...)
+	id, err := s.run(ctx, args...)
+	id = strings.TrimSpace(id)
+	if err != nil || len(request.Ports) == 0 {
+		return id, err
+	}
+	// Inspect persisted bindings before the task starts the container. Do not
+	// report success for a create that silently lost the requested publication.
+	if err := s.verifyCreatedPortBindings(ctx, strings.TrimSpace(id), request.Ports); err != nil {
+		if _, cleanupErr := s.run(ctx, "rm", strings.TrimSpace(id)); cleanupErr != nil {
+			return "", fmt.Errorf("%w; failed to remove the incomplete container: %v", err, cleanupErr)
+		}
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Service) verifyCreatedPortBindings(ctx context.Context, id string, ports []PortMapping) error {
+	output, err := s.run(ctx, "inspect", "--format", "{{json .HostConfig.PortBindings}}", id)
+	if err != nil {
+		return fmt.Errorf("verify container port bindings: %w", err)
+	}
+	var bindings map[string][]struct {
+		HostIP   string `json:"HostIp"`
+		HostPort string `json:"HostPort"`
+	}
+	if err := json.Unmarshal([]byte(output), &bindings); err != nil {
+		return fmt.Errorf("decode container port bindings: %w", err)
+	}
+	for _, port := range ports {
+		protocol := strings.ToLower(strings.TrimSpace(port.Protocol))
+		if protocol == "" {
+			protocol = "tcp"
+		}
+		entries := bindings[fmt.Sprintf("%d/%s", port.ContainerPort, protocol)]
+		found := false
+		for _, entry := range entries {
+			hostPort, hostIP := entry.HostPort, entry.HostIP
+			if (port.HostPort == 0 || hostPort == strconv.Itoa(port.HostPort)) && (port.HostIP == "" || hostIP == port.HostIP) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errors.New("container creation did not persist the requested port binding")
+		}
+	}
+	return nil
 }
 
 func validateContainerCreateRequest(request ContainerCreateRequest) error {
@@ -732,6 +782,9 @@ func validateContainerCreateRequest(request ContainerCreateRequest) error {
 
 	ports := make(map[string]struct{}, len(request.Ports))
 	for index, port := range request.Ports {
+		if port.HostIP != "" && net.ParseIP(port.HostIP) == nil {
+			addError(fmt.Sprintf("ports[%d].hostIp", index), "主机绑定地址必须是合法 IP 地址")
+		}
 		if port.ContainerPort < 1 || port.ContainerPort > 65535 {
 			addError(fmt.Sprintf("ports[%d].containerPort", index), "容器端口无效，必须在1到65535之间")
 		}
@@ -2375,30 +2428,43 @@ func (s *Service) Config(ctx context.Context) (map[string]any, error) {
 }
 
 func (s *Service) SaveConfig(ctx context.Context, raw string) (map[string]any, error) {
+	dockerConfigMu.Lock()
+	defer dockerConfigMu.Unlock()
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("%w: Docker 配置不能为空，请使用 {} 表示空配置", ErrInvalidContainerConfig)
+	}
 	values, normalized, err := validateDockerConfig(raw)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrInvalidContainerConfig) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %v", ErrInvalidContainerConfig, err)
 	}
-	return saveDockerConfig(values, normalized)
+	return saveValidatedDockerConfig(ctx, values, normalized)
 }
 
 func (s *Service) SaveBasicConfig(ctx context.Context, basic map[string]any) (map[string]any, error) {
+	dockerConfigMu.Lock()
+	defer dockerConfigMu.Unlock()
+	if len(basic) == 0 {
+		return nil, fmt.Errorf("%w: 请提供 raw 或非空 basic 配置", ErrInvalidContainerConfig)
+	}
 	raw, _, err := readDockerConfig()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidContainerConfig, err)
 	}
 	values, err := parseDockerConfig(raw)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidContainerConfig, err)
 	}
 	if err := applyBasicConfig(values, basic); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidContainerConfig, err)
 	}
 	validated, normalized, err := validateDockerConfigMap(values)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidContainerConfig, err)
 	}
-	return saveDockerConfig(validated, normalized)
+	return saveValidatedDockerConfig(ctx, validated, normalized)
 }
 
 func saveDockerConfig(values map[string]any, normalized string) (map[string]any, error) {
@@ -2416,8 +2482,10 @@ func (s *Service) RuntimeAction(ctx context.Context, action string, confirm bool
 		return errors.New("Docker服务操作需要 confirm=true")
 	}
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "stop", "restart":
-		return runDockerServiceAction(ctx, action)
+	case "stop":
+		return runDockerServiceAction(ctx, "stop")
+	case "restart":
+		return s.restartDockerWithRollback(ctx)
 	default:
 		return fmt.Errorf("不支持的 Docker 服务操作: %s", action)
 	}
@@ -2459,9 +2527,12 @@ func parseDockerConfig(raw string) (map[string]any, error) {
 }
 
 func validateDockerConfig(raw string) (map[string]any, string, error) {
+	if err := rejectDuplicateDockerKeys(raw); err != nil {
+		return nil, "", err
+	}
 	values, err := parseDockerConfig(raw)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("%w: %v", ErrInvalidContainerConfig, err)
 	}
 	return validateDockerConfigMap(values)
 }
@@ -2628,7 +2699,7 @@ func atomicWriteDockerConfig(content string) error {
 		return fmt.Errorf("创建 Docker 配置目录失败: %w", err)
 	}
 	if existing, err := os.ReadFile(path); err == nil {
-		backup := path + ".bak." + time.Now().Format("20060102150405")
+		backup := path + ".bak." + time.Now().Format("20060102150405.000000000")
 		if err := os.WriteFile(backup, existing, 0600); err != nil {
 			return fmt.Errorf("备份 Docker 配置失败: %w", err)
 		}
@@ -2659,6 +2730,7 @@ func atomicWriteDockerConfig(content string) error {
 	if err := os.Rename(temporaryName, path); err != nil {
 		return fmt.Errorf("应用 Docker 配置失败: %w", err)
 	}
+	pruneDockerConfigBackups(path)
 	return nil
 }
 
@@ -2666,6 +2738,11 @@ func runDockerServiceAction(ctx context.Context, action string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if systemctl, err := exec.LookPath("systemctl"); err == nil {
+		if action == "restart" {
+			if output, err := exec.CommandContext(ctx, systemctl, "reset-failed", "docker").CombinedOutput(); err != nil {
+				return fmt.Errorf("reset Docker failure state: %s: %w", strings.TrimSpace(string(output)), err)
+			}
+		}
 		command := exec.CommandContext(ctx, systemctl, action, "docker")
 		if output, runErr := command.CombinedOutput(); runErr == nil {
 			return nil

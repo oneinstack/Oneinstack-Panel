@@ -4,6 +4,7 @@ type ContainerCreateRequest struct {
 	Name          string                 `json:"name"`
 	Image         string                 `json:"image"`
 	Ports         []ContainerPortMapping `json:"ports,omitempty"`
+	PortMappings  []ContainerPortMapping `json:"portMappings,omitempty"`
 	Networks      []string               `json:"networks,omitempty"`
 	IPv4          string                 `json:"ipv4,omitempty"`
 	IPv6          string                 `json:"ipv6,omitempty"`
@@ -23,6 +24,7 @@ type ContainerCreateRequest struct {
 }
 
 type ContainerPortMapping struct {
+	HostIP        string `json:"hostIp,omitempty"`
 	HostPort      int    `json:"hostPort"`
 	ContainerPort int    `json:"containerPort"`
 	Protocol      string `json:"protocol,omitempty"`
@@ -138,7 +140,7 @@ type ContainerRegistryRequest struct {
 }
 
 type ContainerConfigRequest struct {
-	Raw   string         `json:"raw"`
+	Raw   *string        `json:"raw"`
 	Basic map[string]any `json:"basic,omitempty"`
 }
 

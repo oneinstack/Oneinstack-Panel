@@ -384,6 +384,14 @@ func CreateContainer(c *gin.Context) {
 		badRequest(c, err)
 		return
 	}
+	// Normalize the documented legacy spelling before entering the same task path.
+	if request.PortMappings != nil {
+		if request.Ports != nil {
+			badRequest(c, errors.New("ports 与 portMappings 不能同时提供"))
+			return
+		}
+		request.Ports = request.PortMappings
+	}
 	createRequest := containerService.ContainerCreateRequest{
 		Ports:  make([]containerService.PortMapping, 0, len(request.Ports)),
 		Mounts: make([]containerService.Mount, 0, len(request.Mounts)),
@@ -393,7 +401,7 @@ func CreateContainer(c *gin.Context) {
 		MemoryLimitMB: request.MemoryLimitMB, Labels: request.Labels, Environment: request.Environment,
 	}
 	for _, port := range request.Ports {
-		createRequest.Ports = append(createRequest.Ports, containerService.PortMapping{HostPort: port.HostPort, ContainerPort: port.ContainerPort, Protocol: port.Protocol})
+		createRequest.Ports = append(createRequest.Ports, containerService.PortMapping{HostIP: port.HostIP, HostPort: port.HostPort, ContainerPort: port.ContainerPort, Protocol: port.Protocol})
 	}
 	for _, mount := range request.Mounts {
 		mountType := strings.TrimSpace(mount.Type)
@@ -1297,8 +1305,8 @@ func SaveConfig(c *gin.Context) {
 	defer cancel()
 	var result map[string]any
 	var err error
-	if strings.TrimSpace(request.Raw) != "" {
-		result, err = service.SaveConfig(ctx, request.Raw)
+	if request.Raw != nil {
+		result, err = service.SaveConfig(ctx, *request.Raw)
 	} else {
 		result, err = service.SaveBasicConfig(ctx, request.Basic)
 	}
@@ -1574,6 +1582,14 @@ func badRequest(c *gin.Context, err error) {
 }
 
 func operationError(c *gin.Context, err error) {
+	if errors.Is(err, containerService.ErrDockerConfigValidatorUnavailable) {
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrServiceUnavailable, "Docker 配置预检不可用", "未找到可用的 dockerd 校验器，请先安装或修复 Docker；配置未保存，服务未重启。"))
+		return
+	}
+	if errors.Is(err, containerService.ErrDockerRestartFailed) {
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrInternalError, "Docker 重启失败", err.Error()))
+		return
+	}
 	if errors.Is(err, containerService.ErrImagePushFailed) {
 		imagePushError(c, err)
 		return
