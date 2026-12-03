@@ -72,8 +72,9 @@
     },
     {
       "component": "nodejs",
-      "version": "1.0.8",
-      "sha256": "bd44d3bd4cbcbf08ad81ae2032e13adc5f3f6245d8f8f84895817c7d56cc5172"
+      "version": "1.0.19",
+      "sha256": "4ffb852903876e0fed1ce1df975a470971a88a2b972af7c5843eac4ec063e299",
+      "sourceCommit": "895e35d8ba236408b1435aded07c48b7e4078aa4"
     },
     {
       "component": "openresty",

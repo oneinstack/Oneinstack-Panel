@@ -1,0 +1,77 @@
+schemaVersion: 1
+component:
+  id: nodejs
+  name: Node.js
+  version: 1.0.19
+  softwareVersions:
+    - 22.23.5
+  channel: stable
+  description: Official Node.js 22 security runtime; requires kernel 4.18+, glibc 2.28+, and an explicitly qualified platform. Node.js 16 and CentOS 7 are unsupported for new installs.
+compatibility:
+  panel: '>=1.2.37'
+  systems:
+    - {id: ubuntu, versions: ["22.04", "24.04", "26.04"]}
+    - {id: debian, versions: ["12"]}
+    - {id: rocky, versions: ["9"]}
+  architectures: [amd64, arm64]
+dependencies:
+  packages:
+    apt: [ca-certificates, curl, tar, xz-utils, libstdc++6, libgcc-s1]
+    dnf: [ca-certificates, curl, tar, xz, libstdc++, libgcc]
+actions:
+  precheck: scripts/precheck.sh
+  install: scripts/install.sh
+  verify: scripts/verify.sh
+  rollback: scripts/rollback.sh
+  uninstall: scripts/uninstall.sh
+parameters:
+  - name: SOFTWARE_VERSION
+    type: string
+    required: true
+    default: 22.23.5
+    description: Exact Node.js runtime version selected by Panel.
+  - name: INSTALL_DIR
+    type: path
+    default: /usr/local/node
+    description: Managed Node.js installation directory.
+  - name: TAKEOVER_UNMANAGED_CONFLICTS
+    type: boolean
+    default: "false"
+    description: Back up and replace an unmanaged Node.js installation directory, global entrypoints, or profile configuration.
+  - name: ONEINSTACK_COMPONENT_STATE
+    type: path
+    default: /var/lib/oneinstack/components
+    description: Internal component state directory.
+  - name: ONEINSTACK_INSTALL_MODE
+    type: string
+    default: center
+    description: Internal Center or offline execution mode.
+  - name: ONEINSTACK_OFFLINE_PACKAGE_PATH
+    type: path
+    description: Internal validated offline package root.
+sources:
+  releases:
+    - architecture: amd64
+      buildId: nodejs-22.23.5-binary-amd64
+      runtime: glibc2.28+
+      sha256: cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
+      softwareVersion: 22.23.5
+      systems:
+        - {id: ubuntu, versions: ["22.04", "24.04", "26.04"]}
+        - {id: debian, versions: ["12"]}
+        - {id: rocky, versions: ["9"]}
+      url: https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz
+    - architecture: arm64
+      buildId: nodejs-22.23.5-binary-arm64
+      runtime: glibc2.28+
+      sha256: 2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09
+      softwareVersion: 22.23.5
+      systems:
+        - {id: ubuntu, versions: ["24.04"]}
+      url: https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-arm64.tar.xz
+timeouts:
+  precheck: 180
+  install: 14400
+  verify: 300
+  rollback: 900
+  uninstall: 900
