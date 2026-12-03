@@ -2055,7 +2055,7 @@ func safeMessageForErrorCode(code string) string {
 	case "RUNTIME_GROUP_LOCK_FAILED":
 		return "无法获取运行组操作锁，组件操作尚未执行；请检查 Panel 服务日志、数据库写入权限和磁盘空间后重试"
 	case "ADMINER_SECURITY_UPDATE_REQUIRED":
-		return "Adminer 安全升级未完成，请选择已发布的 Adminer 6.3.1+，并使用 PHP 5.4+；旧版本存在 SQLite 文件写入及登录页注入风险"
+		return "Adminer 安全升级未完成，请选择已发布的 Adminer 6.3.1+，并使用 PHP 5.4+；旧版本存在 SQLite 文件写入及 HTML 属性注入风险"
 	case "PHP_FPM_RELOAD_UNSUPPORTED":
 		return "PHP-FPM 不支持平滑重载，请先修复托管服务的重载能力，再安装或配置 Adminer"
 	case "PHP_FPM_RELOAD_FAILED":

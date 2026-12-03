@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const adminerSecurityMessage = "Adminer 安全升级未完成，请选择已发布的 Adminer 6.3.1+，并使用 PHP 5.4+；旧版本存在 SQLite 文件写入及登录页注入风险"
+const adminerSecurityMessage = "Adminer 安全升级未完成，请选择已发布的 Adminer 6.3.1+，并使用 PHP 5.4+；旧版本存在 SQLite 文件写入及 HTML 属性注入风险"
 
 type AdminerSecurityUpdateError struct{ Version string }
 
