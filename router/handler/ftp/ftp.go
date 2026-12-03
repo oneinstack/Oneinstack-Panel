@@ -169,14 +169,32 @@ func ListDirectory(c *gin.Context) {
 
 func CreateFileOrDir(c *gin.Context) {
 	var input struct {
-		Path string `json:"path" binding:"required"`
-		Type string `json:"type" binding:"required"`
+		Path  string  `json:"path" binding:"required"`
+		Type  string  `json:"type" binding:"required"`
+		Name  *string `json:"name"`
+		IsDir *bool   `json:"isDir"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		handleBadRequest(c, err, "创建文件或目录参数格式不正确")
 		return
 	}
 	startFileOperation(c, "file.create", input.Path)
+	invalidField := func(field, message string) {
+		appErr := core.NewErrorWithDetail(core.ErrBadRequest, message, message)
+		appErr.Field = field
+		core.HandleError(c, appErr)
+		finishFileOperation(c, "failure", message)
+	}
+	// This endpoint accepts a complete target path and a single explicit type.
+	// Ignoring legacy name/isDir fields can create a different object than intended.
+	if input.Name != nil {
+		invalidField("path", "path 必须包含目标名称，例如 /tmp/example.txt；不接受单独的 name 字段")
+		return
+	}
+	if input.IsDir != nil {
+		invalidField("type", "请仅使用 type=file 或 type=dir 指定创建类型；不接受 isDir 字段")
+		return
+	}
 
 	manager, ok := managerForRequest(c)
 	if !ok {
@@ -192,6 +210,13 @@ func CreateFileOrDir(c *gin.Context) {
 	if relative == "." {
 		handleFileError(c, filemanager.ErrRootOperation, "不能覆盖文件根目录")
 		return
+	}
+
+	if input.Type == "file" {
+		if info, _, statErr := manager.Stat(input.Path); statErr == nil && info.IsDir() {
+			invalidField("path", "path 指向已有目录；请填写包含新文件名的完整目标路径")
+			return
+		}
 	}
 
 	switch input.Type {

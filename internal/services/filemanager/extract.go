@@ -158,6 +158,20 @@ func (m *Manager) ExtractWithProgress(source, targetDir string, options ExtractO
 	if processedBytes != totalBytes || extractedEntries != totalEntries {
 		return OperationResult{}, ErrArchiveInvalid
 	}
+	// The transaction wrapper stays private. Only the payload that is about to
+	// become the user's target gets normal directory permissions.
+	payload, err := m.root.Open(payloadRelative)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	modeErr := payload.Chmod(0755)
+	closeErr := payload.Close()
+	if modeErr != nil {
+		return OperationResult{}, modeErr
+	}
+	if closeErr != nil {
+		return OperationResult{}, closeErr
+	}
 	if err := m.commitExtracted(payloadRelative, targetRelative, backupRelative, options.Overwrite); err != nil {
 		return OperationResult{}, err
 	}
@@ -230,6 +244,7 @@ func (m *Manager) scanArchive(sourceRelative, format string, options ExtractOpti
 
 func (m *Manager) extractArchive(sourceRelative, format, payloadRelative, targetRelative string, totalBytes int64, options ExtractOptions, report ExtractProgressFunc) (int64, int, error) {
 	seen := make(map[string]struct{})
+	directoryModes := make(map[string]fs.FileMode)
 	var processed int64
 	entries := 0
 	err := m.walkArchive(sourceRelative, format, func(entry archiveEntry) error {
@@ -246,8 +261,16 @@ func (m *Manager) extractArchive(sourceRelative, format, payloadRelative, target
 			return ErrArchiveLimitExceeded
 		}
 		staged := pathpkg.Join(payloadRelative, name)
+		// Archives can omit explicit directory entries. Record those parents so
+		// temporary 0700 staging permissions are never published accidentally.
+		for parent := pathpkg.Dir(staged); parent != payloadRelative; parent = pathpkg.Dir(parent) {
+			if _, exists := directoryModes[parent]; !exists {
+				directoryModes[parent] = 0755
+			}
+		}
 		currentPath := m.VirtualPath(pathpkg.Join(targetRelative, name))
 		if entry.dir {
+			directoryModes[staged] = safeDirectoryMode(entry.mode)
 			if err := m.mkdirAllStagingRelative(staged, safeDirectoryMode(entry.mode)); err != nil {
 				return err
 			}
@@ -278,6 +301,9 @@ func (m *Manager) extractArchive(sourceRelative, format, payloadRelative, target
 		}}, reader, remaining)
 		readerCloseErr := reader.Close()
 		if copyErr == nil {
+			copyErr = output.Chmod(safeFileMode(entry.mode))
+		}
+		if copyErr == nil {
 			copyErr = output.Sync()
 		}
 		outputCloseErr := output.Close()
@@ -298,6 +324,20 @@ func (m *Manager) extractArchive(sourceRelative, format, payloadRelative, target
 	})
 	if err != nil {
 		return 0, 0, normalizeArchiveError(err)
+	}
+	for directory, mode := range directoryModes {
+		file, err := m.root.Open(directory)
+		if err != nil {
+			return 0, 0, err
+		}
+		modeErr := file.Chmod(mode)
+		closeErr := file.Close()
+		if modeErr != nil {
+			return 0, 0, modeErr
+		}
+		if closeErr != nil {
+			return 0, 0, closeErr
+		}
 	}
 	return processed, entries, nil
 }
@@ -539,6 +579,9 @@ func safeFileMode(mode fs.FileMode) fs.FileMode {
 
 func safeDirectoryMode(mode fs.FileMode) fs.FileMode {
 	permissions := mode.Perm() & 0777
+	if permissions == 0 {
+		permissions = 0755
+	}
 	return permissions | 0700
 }
 
