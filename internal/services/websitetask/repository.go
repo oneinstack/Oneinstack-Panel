@@ -196,6 +196,11 @@ func (m *Manager) OpenBackup(
 }
 
 func (m *Manager) DeleteBackup(backupID string) error {
+	if err := m.Start(); err != nil {
+		return err
+	}
+	m.backupMu.Lock()
+	defer m.backupMu.Unlock()
 	backup, err := m.GetBackup(strings.TrimSpace(backupID))
 	if err != nil {
 		return err
@@ -213,12 +218,13 @@ func (m *Manager) DeleteBackup(backupID string) error {
 	}
 	var active int64
 	if err := m.db.Model(&models.WebsiteTask{}).
-		Where("source_backup_id = ? AND status IN ?", backup.ID, models.ActiveWebsiteTaskStatuses()).
+		Where("(source_backup_id = ? OR result_backup_id = ? OR safety_backup_id = ?) AND status IN ?",
+			backup.ID, backup.ID, backup.ID, models.ActiveWebsiteTaskStatuses()).
 		Count(&active).Error; err != nil {
 		return err
 	}
 	if active > 0 {
-		return errors.New("website backup is used by an active restore task")
+		return errors.New("website backup is used by an active website task")
 	}
 	tombstone := path + ".deleting"
 	if err := os.Rename(path, tombstone); err != nil {

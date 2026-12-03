@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	archiveManifestName = "manifest.json"
-	archiveDatabaseName = "database/dump.sql.gz"
-	archiveSchema       = 1
-	maxManifestBytes    = 1 << 20
-	maxConfigBytes      = 1 << 20
+	archiveManifestName     = "manifest.json"
+	archiveDatabaseName     = "database/dump.sql.gz"
+	archiveSchema           = 1
+	archiveConfigOnlySchema = 2
+	maxManifestBytes        = 1 << 20
+	maxConfigBytes          = 1 << 20
 )
 
 type archiveLimits struct {
@@ -51,6 +52,7 @@ type archiveDatabase struct {
 }
 
 type archiveManifest struct {
+	RootMissing     bool                            `json:"rootMissing,omitempty"`
 	Schema          int                             `json:"schema"`
 	CreatedAt       time.Time                       `json:"createdAt"`
 	Website         models.Website                  `json:"website"`
@@ -77,6 +79,22 @@ func buildArchive(
 	destination string,
 	limits archiveLimits,
 ) (*archiveManifest, int64, string, error) {
+	return buildArchiveWithRootState(ctx, site, settings, rootPath, configPath, database, destination, limits, false)
+}
+
+func buildArchiveWithRootState(
+	ctx context.Context, site *models.Website, settings *websiteservice.WebsiteSettings,
+	rootPath, configPath string, database *databaseDump, destination string,
+	limits archiveLimits, rootMissing bool,
+) (*archiveManifest, int64, string, error) {
+	if rootMissing {
+		if rootPath == "" {
+			return nil, 0, "", errors.New("missing website root path is required")
+		}
+		if _, err := os.Lstat(rootPath); !errors.Is(err, os.ErrNotExist) {
+			return nil, 0, "", errors.New("website root state changed before configuration snapshot")
+		}
+	}
 	if site == nil || site.ID <= 0 {
 		return nil, 0, "", errors.New("website snapshot is invalid")
 	}
@@ -109,13 +127,16 @@ func buildArchive(
 	}
 	tarWriter := tar.NewWriter(gzipWriter)
 	manifest := &archiveManifest{
-		Schema: archiveSchema, CreatedAt: time.Now().UTC(),
+		Schema: archiveSchema, CreatedAt: time.Now().UTC(), RootMissing: rootMissing,
 		Website: *site, WebsiteSettings: settings, NginxConfig: string(config),
 		LegacyMetadata: site.LegacyMetadata, PreservedConfig: site.PreservedConfig,
 	}
+	if rootMissing {
+		manifest.Schema = archiveConfigOnlySchema
+	}
 	var totalBytes int64
 	fileCount := 0
-	if rootPath != "" {
+	if rootPath != "" && !rootMissing {
 		if err := writeSiteTree(
 			ctx, tarWriter, rootPath, limits, &fileCount, &totalBytes, &manifest.Files,
 		); err != nil {
@@ -464,8 +485,13 @@ func extractArchive(
 			return nil, errors.New("website backup contains an unknown entry")
 		}
 	}
-	if !manifestSeen || manifest.Schema != archiveSchema || manifest.Website.ID <= 0 {
+	if !manifestSeen || manifest.Website.ID <= 0 ||
+		(!manifest.RootMissing && manifest.Schema != archiveSchema) ||
+		(manifest.RootMissing && manifest.Schema != archiveConfigOnlySchema) {
 		return nil, errors.New("website backup manifest is missing or unsupported")
+	}
+	if manifest.RootMissing && (len(manifest.Files) != 0 || len(observed) != 0) {
+		return nil, errors.New("configuration-only snapshot must not contain website files")
 	}
 	if len(manifest.Files) != len(observed) {
 		return nil, errors.New("website backup file manifest does not match archive entries")

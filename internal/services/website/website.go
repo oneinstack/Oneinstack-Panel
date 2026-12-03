@@ -993,8 +993,21 @@ func (service *Service) DeleteWithOptions(ctx context.Context, id int64, deleteF
 	return service.DeleteFromSnapshot(ctx, id, deleteFiles, "")
 }
 
-// DeleteFromSnapshot checks an adopted site's revision before removing its vhost.
+// DeleteFromSnapshot checks the supplied snapshot revision before removing a vhost.
 func (service *Service) DeleteFromSnapshot(ctx context.Context, id int64, deleteFiles bool, revision string) error {
+	return service.deleteFromSnapshot(ctx, id, deleteFiles, revision, "")
+}
+
+// DeleteMissingRootFromSnapshot is used only after the task engine has verified
+// an explicitly confirmed configuration-only snapshot and persisted its audit.
+func (service *Service) DeleteMissingRootFromSnapshot(ctx context.Context, id int64, revision, expectedRoot string) error {
+	if revision == "" || expectedRoot == "" {
+		return errors.New("根目录缺失删除必须绑定已确认的配置版本和根目录")
+	}
+	return service.deleteFromSnapshot(ctx, id, false, revision, expectedRoot)
+}
+
+func (service *Service) deleteFromSnapshot(ctx context.Context, id int64, deleteFiles bool, revision, expectedMissingRoot string) error {
 	if err := service.validate(); err != nil {
 		return err
 	}
@@ -1008,14 +1021,16 @@ func (service *Service) DeleteFromSnapshot(ctx context.Context, id int64, delete
 	if existing.Origin == legacyoneinstack.Origin {
 		webServerConfigMu.Lock()
 		defer webServerConfigMu.Unlock()
-		if revision != "" {
-			current, err := service.RuntimeRevision(id)
-			if err != nil {
-				return err
-			}
-			if current != revision {
-				return fmt.Errorf("%w: 创建快照期间站点配置已变更，请重试删除", ErrWebServerConfigConflict)
-			}
+	}
+	// All snapshot-bound deletions must reject configuration drift, including
+	// managed sites whose missing roots require configuration-only snapshots.
+	if revision != "" {
+		current, err := service.RuntimeRevision(id)
+		if err != nil {
+			return err
+		}
+		if current != revision {
+			return fmt.Errorf("%w: 创建快照期间站点配置已变更，请重试删除", ErrWebServerConfigConflict)
 		}
 	}
 	if err := service.ensureWebsiteOwnerActive(&existing); err != nil {
@@ -1030,6 +1045,28 @@ func (service *Service) DeleteFromSnapshot(ctx context.Context, id int64, delete
 	}
 	rootPath, err := service.ManagedRoot(&existing)
 	if err != nil {
+		return err
+	}
+	checkMissingRoot := func() error {
+		if expectedMissingRoot == "" {
+			return nil
+		}
+		if deleteFiles || rootPath != expectedMissingRoot {
+			return errors.New("根目录缺失删除参数与已确认的快照不匹配")
+		}
+		if _, err := validateManagedPath(service.WebRoot, expectedMissingRoot); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(expectedMissingRoot); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("网站根目录状态发生变化，请重新确认删除")
+		}
+		parent, err := os.Lstat(filepath.Dir(expectedMissingRoot))
+		if err != nil || !parent.IsDir() || parent.Mode()&os.ModeSymlink != 0 {
+			return errors.New("网站根目录的父目录不可用，请先检查路径和挂载")
+		}
+		return nil
+	}
+	if err := checkMissingRoot(); err != nil {
 		return err
 	}
 	var activeTasks int64
@@ -1110,6 +1147,21 @@ func (service *Service) DeleteFromSnapshot(ctx context.Context, id int64, delete
 	publisher, publisherErr := service.publisherForSite(&existing)
 	if publisherErr != nil {
 		return errors.Join(publisherErr, restoreStaged())
+	}
+	// Audit and snapshot verification may take time. Recheck the bound state
+	// immediately before removing the runtime configuration, rolling back any
+	// staged certificate directory when the state has changed.
+	if expectedMissingRoot != "" {
+		if err := checkMissingRoot(); err != nil {
+			return errors.Join(err, restoreStaged())
+		}
+		current, err := service.RuntimeRevision(id)
+		if err != nil {
+			return errors.Join(err, restoreStaged())
+		}
+		if current != revision {
+			return errors.Join(fmt.Errorf("%w: 配置快照后站点已变更，请重新确认删除", ErrWebServerConfigConflict), restoreStaged())
+		}
 	}
 	publication, publishErr := publisher.Publish(ctx, map[string]*string{
 		configName: nil,

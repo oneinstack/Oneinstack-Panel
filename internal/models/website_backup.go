@@ -40,6 +40,7 @@ type WebsiteTask struct {
 	SnapshotID       string     `json:"snapshotId,omitempty" gorm:"size:36"`
 	SettingsPayload  string     `json:"-" gorm:"type:text"`
 	ExpectedRevision string     `json:"-" gorm:"size:64"`
+	AllowMissingRoot bool       `json:"allowMissingRoot" gorm:"not null;default:false"`
 	DeleteFiles      bool       `json:"deleteFiles" gorm:"not null;default:false"`
 	Status           string     `json:"status" gorm:"size:32;not null;index:idx_website_task_status_created"`
 	Progress         int        `json:"progress" gorm:"not null;default:0"`
@@ -68,6 +69,7 @@ type WebsiteBackup struct {
 	WebsiteName  string    `json:"websiteName" gorm:"size:253;not null"`
 	DatabaseID   int64     `json:"databaseId,omitempty" gorm:"index"`
 	DatabaseName string    `json:"databaseName,omitempty" gorm:"size:64"`
+	RootMissing  bool      `json:"rootMissing" gorm:"not null;default:false"`
 	Source       string    `json:"source" gorm:"size:24;not null"`
 	FileName     string    `json:"fileName" gorm:"size:255;not null"`
 	FilePath     string    `json:"-" gorm:"size:1024;not null"`

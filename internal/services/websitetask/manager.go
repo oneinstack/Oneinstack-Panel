@@ -55,6 +55,7 @@ type Request struct {
 	WebsiteID        int64
 	BackupID         string
 	DatabaseID       int64
+	AllowMissingRoot bool
 	DeleteFiles      bool
 	ConfirmName      string
 	SettingsPayload  string
@@ -81,6 +82,7 @@ type Manager struct {
 	startErr  error
 	stopOnce  sync.Once
 	submitMu  sync.Mutex
+	backupMu  sync.Mutex
 	cancelMu  sync.Mutex
 	cancels   map[string]context.CancelFunc
 	runWG     sync.WaitGroup
@@ -183,11 +185,18 @@ func (m *Manager) SubmitDelete(
 	confirmName string,
 	requestedBy int64,
 ) (*models.WebsiteTask, error) {
-	return m.submit(Request{
-		Operation: models.WebsiteTaskOperationDelete,
+	return m.SubmitDeleteWithOptions(Request{
 		WebsiteID: websiteID, DatabaseID: databaseID,
 		DeleteFiles: deleteFiles, ConfirmName: strings.TrimSpace(confirmName),
 	}, requestedBy)
+}
+
+// SubmitDeleteWithOptions keeps the same task/approval pipeline for explicitly
+// confirmed configuration-only cleanup of a missing website root.
+func (m *Manager) SubmitDeleteWithOptions(request Request, requestedBy int64) (*models.WebsiteTask, error) {
+	request.Operation = models.WebsiteTaskOperationDelete
+	request.ConfirmName = strings.TrimSpace(request.ConfirmName)
+	return m.submit(request, requestedBy)
 }
 
 func (m *Manager) SubmitSettingsUpdate(websiteID int64, settings website.WebsiteSettings, revision string, requestedBy int64) (*models.WebsiteTask, error) {
@@ -225,6 +234,15 @@ func (m *Manager) submit(request Request, requestedBy int64) (*models.WebsiteTas
 		if err == nil && request.ConfirmName != site.Name {
 			err = errors.New("网站确认名称不匹配")
 		}
+		if err == nil && request.AllowMissingRoot && request.DeleteFiles {
+			err = errors.New("根目录缺失确认仅允许删除网站配置，不能同时选择删除网站文件")
+		}
+		if err == nil {
+			_, _, err = m.inspectDeleteRoot(site, request.AllowMissingRoot)
+		}
+		if err == nil && request.AllowMissingRoot {
+			request.ExpectedRevision, err = m.sites.RuntimeRevision(site.ID)
+		}
 		if err == nil {
 			err = m.sites.LegacyDeleteSnapshot(site, request.DeleteFiles)
 		}
@@ -233,6 +251,9 @@ func (m *Manager) submit(request Request, requestedBy int64) (*models.WebsiteTas
 			return nil, errors.New("website backup is required")
 		}
 		sourceBackup, err = m.GetBackup(request.BackupID)
+		if err == nil && sourceBackup.RootMissing {
+			return nil, errors.New("此快照记录了根目录缺失，不含网站文件；不能按整站备份恢复，请下载配置快照并先恢复网站文件")
+		}
 		if err == nil {
 			request.WebsiteID = sourceBackup.WebsiteID
 			request.DatabaseID = sourceBackup.DatabaseID
@@ -285,7 +306,7 @@ func (m *Manager) submit(request Request, requestedBy int64) (*models.WebsiteTas
 		ID: taskID, Operation: request.Operation,
 		WebsiteID: request.WebsiteID, WebsiteName: websiteName,
 		DatabaseID: request.DatabaseID, DatabaseName: databaseName,
-		SourceBackupID: request.BackupID, DeleteFiles: request.DeleteFiles,
+		SourceBackupID: request.BackupID, DeleteFiles: request.DeleteFiles, AllowMissingRoot: request.AllowMissingRoot,
 		SettingsPayload: request.SettingsPayload, ExpectedRevision: request.ExpectedRevision,
 		Status: models.WebsiteTaskStatusQueued, Progress: 0,
 		Message: "网站任务已进入队列", RequestedBy: requestedBy,
@@ -443,21 +464,27 @@ func (m *Manager) run(item queuedTask) {
 	appendWebsiteTaskAudit(&task, string(models.WebsiteTaskStatusSucceeded), "网站任务执行成功")
 }
 
-func appendWebsiteTaskAudit(task *models.WebsiteTask, status, message string) {
+func appendWebsiteTaskAudit(task *models.WebsiteTask, status, message string) error {
 	if task == nil {
-		return
+		return nil
 	}
 	manager := auditservice.Default()
 	if manager == nil {
-		return
+		if task.AllowMissingRoot && status == "snapshot_verified" {
+			return errors.New("根目录缺失删除需要可用的审计服务")
+		}
+		return nil
 	}
 	outcome := "success"
 	statusCode := 202
-	if status != "started" && status != string(models.WebsiteTaskStatusSucceeded) {
+	if status != "started" && status != "snapshot_verified" && status != string(models.WebsiteTaskStatusSucceeded) {
 		outcome = "failure"
 		statusCode = 500
 	}
-	_, _ = manager.Append(auditservice.EventInput{
+	if task.AllowMissingRoot {
+		message = fmt.Sprintf("missingRootConfirmed=true backup=%s %s", task.ResultBackupID, message)
+	}
+	_, err := manager.Append(auditservice.EventInput{
 		EventType: "website",
 		Action:    "website.task." + task.Operation + "." + status,
 		Method:    "WORKER",
@@ -469,6 +496,7 @@ func appendWebsiteTaskAudit(task *models.WebsiteTask, status, message string) {
 		UserID:    task.RequestedBy,
 		Message:   fmt.Sprintf("website=%d task=%s status=%s %s", task.WebsiteID, task.ID, status, strings.TrimSpace(message)),
 	})
+	return err
 }
 
 func (m *Manager) runSettingsUpdate(ctx context.Context, task *models.WebsiteTask, report databasetask.ProgressReporter) error {
@@ -542,11 +570,24 @@ func (m *Manager) runDelete(
 	if err != nil {
 		return err
 	}
+	if site.Name != task.WebsiteName {
+		return errors.New("网站名称在确认后发生变化，请重新确认删除")
+	}
+	if task.AllowMissingRoot && task.DeleteFiles {
+		return errors.New("根目录缺失确认仅允许删除网站配置")
+	}
+	rootPath, rootMissing, err := m.inspectDeleteRoot(site, task.AllowMissingRoot)
+	if err != nil {
+		return err
+	}
 	var revision string
-	if site.Origin == models.SoftwareOriginOneinstackScript {
+	if rootMissing || site.Origin == models.SoftwareOriginOneinstackScript {
 		revision, err = m.sites.RuntimeRevision(site.ID)
 		if err != nil {
 			return err
+		}
+		if rootMissing && (task.ExpectedRevision == "" || revision != task.ExpectedRevision) {
+			return errors.New("网站配置在确认后发生变化，请重新确认根目录缺失删除")
 		}
 	}
 	report(5, "正在创建删除前强制快照")
@@ -559,18 +600,53 @@ func (m *Manager) runDelete(
 	if err != nil {
 		return fmt.Errorf("create mandatory pre-delete backup: %w", err)
 	}
+	// Pin the verified snapshot until configuration deletion completes. A
+	// concurrent backup-delete request must not remove the only safety copy
+	// between checksum verification and runtime publication.
+	m.backupMu.Lock()
+	defer m.backupMu.Unlock()
 	if err := m.db.Model(&models.WebsiteTask{}).Where("id = ?", task.ID).
 		Update("result_backup_id", backup.ID).Error; err != nil {
 		return err
+	}
+	task.ResultBackupID = backup.ID
+	if _, _, err := m.verifiedBackup(backup.ID); err != nil {
+		return fmt.Errorf("verify mandatory pre-delete backup: %w", err)
+	}
+	if rootMissing {
+		current, err := m.sites.Get(task.WebsiteID)
+		if err != nil {
+			return err
+		}
+		currentRoot, missing, err := m.inspectDeleteRoot(current, true)
+		if err != nil {
+			return err
+		}
+		if current.Name != task.WebsiteName || backup.WebsiteName != task.WebsiteName ||
+			backup.WebsiteID != task.WebsiteID || !missing || currentRoot != rootPath || !backup.RootMissing {
+			return errors.New("网站根目录状态在快照期间发生变化，请重新确认删除")
+		}
+		message := "已确认根目录缺失；配置快照已校验且不含网站文件，仅删除网站配置和证书状态"
+		if _, err := fmt.Fprintf(log, "[%s] %s backup=%s\n", time.Now().UTC().Format(time.RFC3339), message, backup.ID); err != nil {
+			return err
+		}
+		if err := appendWebsiteTaskAudit(task, "snapshot_verified", message); err != nil {
+			return fmt.Errorf("保存根目录缺失删除审计失败，网站未删除: %w", err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	report(85, "快照已验证，正在删除网站配置")
-	if err := m.sites.DeleteFromSnapshot(ctx, task.WebsiteID, task.DeleteFiles, revision); err != nil {
+	if rootMissing {
+		err = m.sites.DeleteMissingRootFromSnapshot(ctx, task.WebsiteID, revision, rootPath)
+	} else {
+		err = m.sites.DeleteFromSnapshot(ctx, task.WebsiteID, task.DeleteFiles, revision)
+	}
+	if err != nil {
 		return err
 	}
-	report(99, "网站已安全删除，恢复快照已保留")
+	report(99, "网站已安全删除，删除前快照已保留")
 	return nil
 }
 
@@ -607,6 +683,9 @@ func (m *Manager) runRestore(
 	if extracted.Manifest.Website.ID != source.WebsiteID ||
 		extracted.Manifest.Website.Name != source.WebsiteName {
 		return errors.New("website archive manifest does not match backup metadata")
+	}
+	if extracted.Manifest.RootMissing || source.RootMissing {
+		return errors.New("根目录缺失快照不含网站文件，不能按整站备份恢复")
 	}
 	if extracted.Manifest.Website.Origin == models.SoftwareOriginOneinstackScript {
 		if source.Source != models.WebsiteBackupSourcePreDelete {
@@ -788,6 +867,16 @@ func (m *Manager) createAndRegisterBackup(
 	if err != nil {
 		return nil, err
 	}
+	rootMissing := false
+	if source == models.WebsiteBackupSourcePreDelete {
+		if task.AllowMissingRoot && task.DeleteFiles {
+			return nil, errors.New("根目录缺失确认不允许删除文件")
+		}
+		rootPath, rootMissing, err = m.inspectDeleteRoot(site, task.AllowMissingRoot)
+		if err != nil {
+			return nil, err
+		}
+	}
 	configPath, err := m.sites.ConfigFile(site)
 	if err != nil {
 		return nil, err
@@ -832,14 +921,22 @@ func (m *Manager) createAndRegisterBackup(
 		return nil, err
 	}
 	report(50, "正在打包网站文件与配置")
-	_, size, checksum, err := buildArchive(
-		ctx, site, &settings, rootPath, configPath, dump, artifact, m.limits,
+	manifest, size, checksum, err := buildArchiveWithRootState(
+		ctx, site, &settings, rootPath, configPath, dump, artifact, m.limits, rootMissing,
 	)
 	if err != nil {
 		return nil, err
 	}
+	if manifest.RootMissing {
+		verified, err := extractArchive(ctx, artifact, filepath.Join(workRoot, "verify"), m.limits)
+		if err != nil || !verified.Manifest.RootMissing || len(verified.Manifest.Files) != 0 {
+			_ = os.Remove(artifact)
+			return nil, errors.New("根目录缺失配置快照校验失败，网站未删除")
+		}
+	}
 	backup := &models.WebsiteBackup{
-		ID: backupID, WebsiteID: site.ID, WebsiteName: site.Name,
+		RootMissing: manifest.RootMissing,
+		ID:          backupID, WebsiteID: site.ID, WebsiteName: site.Name,
 		DatabaseID: task.DatabaseID, DatabaseName: task.DatabaseName,
 		Source:   source,
 		FileName: site.Name + "_" + time.Now().UTC().Format("20060102_150405") + ".tar.gz",
@@ -1203,4 +1300,37 @@ func (m *Manager) Stop(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (m *Manager) inspectDeleteRoot(site *models.Website, confirmedMissing bool) (string, bool, error) {
+	root, err := m.sites.ManagedRoot(site)
+	if err != nil {
+		return "", false, err
+	}
+	if root == "" {
+		if confirmedMissing {
+			return "", false, errors.New("该网站无需网站根目录，请取消根目录缺失确认")
+		}
+		return "", false, nil
+	}
+	info, err := os.Lstat(root)
+	if err == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", false, errors.New("网站根目录必须是真实目录")
+		}
+		if confirmedMissing {
+			return "", false, errors.New("网站根目录已存在，请取消根目录缺失确认并创建完整快照")
+		}
+		return root, false, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", false, fmt.Errorf("检查网站根目录失败: %w", err)
+	}
+	if !confirmedMissing {
+		return "", false, errors.New("网站根目录不存在；请检查路径和挂载，或明确确认根目录已丢失后创建不含网站文件的配置快照再删除")
+	}
+	if err := ensureRealDirectory(filepath.Dir(root)); err != nil {
+		return "", false, errors.New("网站根目录的父目录不可用，请先检查路径和挂载，不能仅创建配置快照删除")
+	}
+	return root, true, nil
 }

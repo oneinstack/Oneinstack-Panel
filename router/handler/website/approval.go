@@ -9,6 +9,7 @@ import (
 	accessservice "oneinstack/internal/services/access"
 	approvalservice "oneinstack/internal/services/approval"
 	certificateService "oneinstack/internal/services/certificate"
+	"oneinstack/internal/services/websitetask"
 	"oneinstack/router/middleware"
 
 	"github.com/gin-gonic/gin"
@@ -23,10 +24,11 @@ const (
 )
 
 type DeleteApprovalPayload struct {
-	ID          int64  `json:"id"`
-	DatabaseID  int64  `json:"databaseId"`
-	DeleteFiles bool   `json:"deleteFiles"`
-	ConfirmName string `json:"confirmName"`
+	ID               int64  `json:"id"`
+	DatabaseID       int64  `json:"databaseId"`
+	AllowMissingRoot bool   `json:"allowMissingRoot"`
+	DeleteFiles      bool   `json:"deleteFiles"`
+	ConfirmName      string `json:"confirmName"`
 }
 
 type RestoreApprovalPayload struct {
@@ -120,7 +122,10 @@ func ExecuteDeleteApproval(payload DeleteApprovalPayload, requestedBy int64) (*m
 	if err != nil {
 		return nil, err
 	}
-	return manager.SubmitDelete(payload.ID, payload.DatabaseID, payload.DeleteFiles, payload.ConfirmName, requestedBy)
+	return manager.SubmitDeleteWithOptions(websitetask.Request{
+		WebsiteID: payload.ID, DatabaseID: payload.DatabaseID, DeleteFiles: payload.DeleteFiles,
+		ConfirmName: payload.ConfirmName, AllowMissingRoot: payload.AllowMissingRoot,
+	}, requestedBy)
 }
 
 func ExecuteRestoreApproval(payload RestoreApprovalPayload, requestedBy int64) (*models.WebsiteTask, error) {

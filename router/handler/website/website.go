@@ -6,6 +6,7 @@ import (
 	"oneinstack/core"
 	"oneinstack/internal/models"
 	"oneinstack/internal/services/website"
+	"oneinstack/internal/services/websitetask"
 	"oneinstack/router/input"
 	"oneinstack/router/middleware"
 	"strconv"
@@ -154,11 +155,15 @@ func Delete(c *gin.Context) {
 		core.HandleError(c, core.NewError(core.ErrBadRequest, "请输入网站名称确认删除"))
 		return
 	}
+	if request.AllowMissingRoot && request.DeleteFiles {
+		core.HandleError(c, core.NewError(core.ErrBadRequest, "根目录缺失确认仅允许删除网站配置，不能同时选择删除文件"))
+		return
+	}
 	if shouldRequestWebsiteApproval(c) {
 		approval, reused, err := createOrReuseWebsiteApproval(c, ApprovalActionWebsiteDelete, request.ConfirmName, strconv.FormatInt(request.ID, 10), DeleteApprovalPayload{
 			ID:          request.ID,
 			DatabaseID:  request.DatabaseID,
-			DeleteFiles: request.DeleteFiles,
+			DeleteFiles: request.DeleteFiles, AllowMissingRoot: request.AllowMissingRoot,
 			ConfirmName: request.ConfirmName,
 		})
 		if err != nil {
@@ -180,13 +185,10 @@ func Delete(c *gin.Context) {
 		return
 	}
 	userID, _ := middleware.AuthenticatedUserID(c)
-	task, err := manager.SubmitDelete(
-		request.ID,
-		request.DatabaseID,
-		request.DeleteFiles,
-		request.ConfirmName,
-		userID,
-	)
+	task, err := manager.SubmitDeleteWithOptions(websitetask.Request{
+		WebsiteID: request.ID, DatabaseID: request.DatabaseID, DeleteFiles: request.DeleteFiles,
+		ConfirmName: request.ConfirmName, AllowMissingRoot: request.AllowMissingRoot,
+	}, userID)
 	if err != nil {
 		handleWebsiteTaskError(c, err, "创建网站安全删除任务失败")
 		return

@@ -37,10 +37,11 @@ type WebsiteRestoreParam struct {
 }
 
 type WebsiteDeleteParam struct {
-	ID          int64  `json:"id"`
-	DatabaseID  int64  `json:"databaseId"`
-	DeleteFiles bool   `json:"deleteFiles"`
-	ConfirmName string `json:"confirmName"`
+	ID               int64  `json:"id"`
+	DatabaseID       int64  `json:"databaseId"`
+	AllowMissingRoot bool   `json:"allowMissingRoot"`
+	DeleteFiles      bool   `json:"deleteFiles"`
+	ConfirmName      string `json:"confirmName"`
 }
 
 type WebsiteStatusParam struct {
