@@ -8,6 +8,7 @@ import (
 
 	"oneinstack/app"
 	"oneinstack/core"
+	"oneinstack/internal/i18n"
 	"oneinstack/internal/models"
 	accessservice "oneinstack/internal/services/access"
 	auditservice "oneinstack/internal/services/audit"
@@ -109,20 +110,25 @@ func LoginHandler(c *gin.Context) {
 	}
 	if totpEnabled {
 		if err := totpManager.VerifyLoginCode(account.ID, req.TOTPCode); err != nil {
+			status := http.StatusUnauthorized
+			appErr := core.NewError(core.ErrInvalidPassword, "动态口令或恢复码无效")
+			if errors.Is(err, securityservice.ErrSecondFactorFormat) {
+				status = http.StatusBadRequest
+				appErr = core.NewFieldError(core.ErrBadRequest, "请输入6位数字动态口令，或完整的10位恢复码（显示为5位-5位，横杠可省略）", "totpCode")
+			} else if !errors.Is(err, securityservice.ErrInvalidSecondFactor) {
+				status = http.StatusInternalServerError
+				appErr = core.WrapError(err, core.ErrInternalError, "校验二次认证失败")
+			}
 			auditservice.RecordAuthEvent(
 				c,
 				"auth.totp_failed",
 				account.Username,
 				account.ID,
-				http.StatusUnauthorized,
+				status,
 				"failure",
 				middleware.AuthModeCookie,
-				"动态口令或恢复码无效",
+				appErr.Message,
 			)
-			appErr := core.NewError(core.ErrInvalidPassword, "动态口令或恢复码无效")
-			if !errors.Is(err, securityservice.ErrInvalidSecondFactor) {
-				appErr = core.WrapError(err, core.ErrInternalError, "校验二次认证失败")
-			}
 			core.HandleError(c, appErr)
 			log.CreateLog(&models.SystemLog{
 				LogType: models.Login_Type, Content: "登录失败-二次认证错误",
@@ -168,6 +174,7 @@ func LoginHandler(c *gin.Context) {
 	c.Set(middleware.ContextSessionID, sessionRecord.ID)
 	accessSummary, _ := accessservice.NewService(app.DB()).LoadUserAccess(account.ID)
 	authorizationMatrix := middleware.BuildAuthorizationMatrix(accessSummary)
+	authorizationMatrix.MenuTree = accessservice.LocalizeMenuTree(c.GetString("locale"), authorizationMatrix.MenuTree)
 
 	// 记录成功登录日志
 	log.CreateLog(&models.SystemLog{
@@ -202,7 +209,7 @@ func LoginHandler(c *gin.Context) {
 			"isSuperAdmin":        accessSummary != nil && accessSummary.IsSuperAdmin,
 			"firstAccessibleMenu": authorizationMatrix.FirstAccessibleMenu,
 			"menuTree":            authorizationMatrix.MenuTree,
-			"roles":               roleItems(accessSummary),
+			"roles":               roleItems(accessSummary, c.GetString("locale")),
 			"permissions":         permissionItems(accessSummary),
 			"canApprove":          accessSummary != nil && accessSummary.CanApprove,
 			"totpEnabled":         totpEnabled,
@@ -232,7 +239,7 @@ func LogoutHandler(c *gin.Context) {
 	core.HandleSuccess(c, gin.H{"authenticated": false})
 }
 
-func roleItems(access *accessservice.UserAccess) []gin.H {
+func roleItems(access *accessservice.UserAccess, locale string) []gin.H {
 	if access == nil {
 		return []gin.H{}
 	}
@@ -241,7 +248,7 @@ func roleItems(access *accessservice.UserAccess) []gin.H {
 		items = append(items, gin.H{
 			"code":    role.Code,
 			"key":     role.Key,
-			"name":    role.Name,
+			"name":    i18n.LocalizeBusinessText(locale, role.Name),
 			"builtin": role.Builtin,
 		})
 	}

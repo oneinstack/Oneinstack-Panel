@@ -308,7 +308,7 @@ func SetupRouter() *gin.Engine {
 		sys.POST("/backups/:id/preflight", middleware.RequirePermission(accessservice.PermissionSystemRead), system.PreflightPanelBackup)
 		sys.POST("/backups/:id/restore", middleware.RequirePermission(accessservice.PermissionSystemWrite), system.RestorePanelBackup)
 		sys.GET("/restore/status", middleware.RequirePermission(accessservice.PermissionSystemRead), system.GetPanelRestoreStatus)
-		sys.POST("/updatesystemtitle", system.UpdateSystemTitle)
+		sys.POST("/updatesystemtitle", middleware.RequirePermission(accessservice.PermissionSystemWrite), system.UpdateSystemTitle)
 
 		//备注相关
 		sys.GET("/remark/:id", system.RemarkList)

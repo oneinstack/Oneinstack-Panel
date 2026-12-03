@@ -2666,6 +2666,13 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		document.Impact = previewservice.Impact{NetworkRisk: true}
 		document.Rollback = previewservice.Rollback{Supported: true, Summary: "可通过反向设置 Ping 响应状态恢复"}
 	case "panel.network":
+		var value systemservice.UpdatePanelNetworkRequest
+		if err := json.Unmarshal(payload, &value); err != nil {
+			return previewservice.Document{}, "", err
+		}
+		if err := systemservice.ValidatePanelNetworkRequest(value); err != nil {
+			return previewservice.Document{}, "", err
+		}
 		document.Files = []previewservice.FileChange{{Path: "面板受管配置文件", Action: "update", ChangeSummary: "更新面板监听、TLS、安全入口和可信代理配置"}}
 		document.Actions = []previewservice.Action{{Type: "system", Name: "应用面板访问配置", DisplayCommand: "由面板网络配置事务执行"}, {Type: "firewall", Name: "同步面板端口规则", DisplayCommand: "由受控防火墙适配器执行"}}
 		document.Impact = previewservice.Impact{WriteFiles: true, ModifyDatabase: true, RestartService: true, NetworkRisk: true}

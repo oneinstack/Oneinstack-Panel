@@ -7,6 +7,8 @@ import (
 	"unicode"
 )
 
+const secondFactorFormatErrorText = "请输入6位数字动态口令，或完整的10位恢复码（显示为5位-5位，横杠可省略）"
+
 var (
 	positiveIntegerPattern            = regexp.MustCompile(`^(.+?)\s*必须是(?:有效的)?正整数$`)
 	nonNegativePattern                = regexp.MustCompile(`^(.+?)\s*必须是(?:大于等于 0 的|非负)整数$`)
@@ -931,6 +933,9 @@ var englishTerms = map[string]string{
 }
 
 var englishErrorTexts = map[string]string{
+	"path 必须包含目标名称，例如 /tmp/example.txt；不接受单独的 name 字段":                                                                       "path must include the target name, for example /tmp/example.txt; a separate name field is not accepted",
+	"请仅使用 type=file 或 type=dir 指定创建类型；不接受 isDir 字段":                                                                          "Use type=file or type=dir to select the object type; isDir is not accepted",
+	"path 指向已有目录；请填写包含新文件名的完整目标路径":                                                                                           "path points to an existing directory; provide the complete target path including the new file name",
 	"运行组操作锁已被占用，请等待相关任务结束后重试；若持续占用，请核对任务和锁记录，勿直接删除锁":                                                                         "The runtime group operation lock is held. Wait for the related task to finish before retrying. If it remains held, inspect the task and lock records; do not delete the lock directly.",
 	"无法获取运行组操作锁，组件操作尚未执行；请检查 Panel 服务日志、数据库写入权限和磁盘空间后重试":                                                                     "The runtime group operation lock could not be acquired. The component operation has not started. Check the Panel service logs, database write permissions, and disk space before retrying.",
 	"检测到需要迁移的 PHP 扩展，请先准备与目标 PHP ABI 兼容的扩展；原配置和服务未替换":                                                                        "PHP extensions require migration. Prepare extensions compatible with the target PHP ABI before upgrading; the existing configuration and service were preserved.",
@@ -1435,6 +1440,7 @@ var englishErrorTexts = map[string]string{
 	"当前密码错误":                                    "The current password is incorrect",
 	"当前面板密码错误":                                  "The current Panel password is incorrect",
 	"动态口令或恢复码无效":                                "The one-time password or recovery code is invalid",
+	secondFactorFormatErrorText:                 "Enter a 6-digit authenticator code or the complete 10-character recovery code (displayed as 5-5; the hyphen is optional)",
 	"登录会话已失效，请重新登录":                             "The login session is no longer valid. Sign in again",
 	"登录会话已过期或已撤销，请重新登录":                         "The login session has expired or was revoked. Sign in again",
 	"访问令牌无效或已过期，请重新登录":                          "The access token is invalid or expired. Sign in again",

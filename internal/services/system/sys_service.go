@@ -6,16 +6,19 @@ import (
 	"fmt"
 	"log"
 	"oneinstack/app"
+	"oneinstack/core"
 	"oneinstack/internal/crypto"
 	"oneinstack/internal/models"
 	accessservice "oneinstack/internal/services/access"
 	"oneinstack/router/output"
+	"oneinstack/utils"
 
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -567,13 +570,14 @@ func UpdateSystemPort(port string) error {
 }
 
 func UpdateUser(userID int64, username string) error {
+	username = strings.TrimSpace(username)
+	if err := utils.ValidateUsername(username); err != nil {
+		return err
+	}
 	u := models.User{}
 	tx := app.DB().Where("id = ?", userID).First(&u)
 	if tx.Error != nil {
 		return tx.Error
-	}
-	if username == "" {
-		return fmt.Errorf("Username is empty")
 	}
 	u.Username = username
 	tx = app.DB().Updates(u)
@@ -621,8 +625,12 @@ func ResetPassword(userID int64, currentPassword, newPassword string) error {
 }
 
 func UpdateSystemTitle(title string) error {
+	title = strings.TrimSpace(title)
 	if title == "" {
-		return fmt.Errorf(" Title not provided")
+		return core.NewFieldError(core.ErrBadRequest, "面板别名不能为空", "title")
+	}
+	if utf8.RuneCountInString(title) > 64 {
+		return core.NewFieldError(core.ErrBadRequest, "面板别名不能超过64个字符", "title")
 	}
 	s := models.System{}
 	tx := app.DB().Model(&s).First(&s)

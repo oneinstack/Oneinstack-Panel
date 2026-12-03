@@ -43,7 +43,9 @@ func ResponseTranslation(service *translationservice.Service, maxFields, respons
 	}
 
 	return func(c *gin.Context) {
-		if RequestLocale(c) != i18n.LocaleEnUS {
+		// Authentication must not wait for an external translation provider.
+		// Its menu labels and response messages use deterministic localization.
+		if c.Request.URL.Path == "/v1/login" || RequestLocale(c) != i18n.LocaleEnUS {
 			c.Next()
 			return
 		}

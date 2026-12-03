@@ -126,6 +126,10 @@ func UpdateUser(c *gin.Context) {
 	}
 	if err := system.UpdateUser(userID, request.Username); err != nil {
 		appErr := core.WrapError(err, core.ErrBadRequest, "更新用户资料失败")
+		var validationErr *core.AppError
+		if errors.As(err, &validationErr) {
+			appErr = validationErr
+		}
 		core.HandleError(c, appErr)
 		return
 	}
@@ -284,6 +288,10 @@ func UpdateSystemTitle(c *gin.Context) {
 	err := system.UpdateSystemTitle(param.Title)
 	if err != nil {
 		appErr := core.WrapError(err, core.ErrInternalError, "更新系统标题失败")
+		var validationErr *core.AppError
+		if errors.As(err, &validationErr) {
+			appErr = validationErr
+		}
 		core.HandleError(c, appErr)
 		return
 	}

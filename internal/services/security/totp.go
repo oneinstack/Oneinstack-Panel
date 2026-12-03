@@ -29,6 +29,7 @@ const (
 	totpPeriodSeconds     = int64(30)
 	recoveryCodeCount     = 10
 	recoveryCodeByteCount = 7
+	recoveryCodeLength    = 10
 )
 
 var (
@@ -36,6 +37,7 @@ var (
 	ErrMFAAlreadyEnabled   = errors.New("multi-factor authentication is already enabled")
 	ErrMFANotEnabled       = errors.New("multi-factor authentication is not enabled")
 	ErrInvalidSecondFactor = errors.New("invalid verification or recovery code")
+	ErrSecondFactorFormat  = errors.New("verification code must be 6 digits or a complete 10-character recovery code")
 	ErrInvalidPassword     = errors.New("invalid current password")
 )
 
@@ -136,7 +138,7 @@ func (m *TOTPManager) Setup(userID int64, username string) (TOTPSetup, error) {
 
 func (m *TOTPManager) Confirm(userID int64, password, code string) ([]string, error) {
 	var recoveryCodes []string
-	err := m.db.Transaction(func(tx *gorm.DB) error {
+	err := m.transaction(func(tx *gorm.DB) error {
 		user, record, err := loadUserAndMFA(tx, userID)
 		if err != nil {
 			return err
@@ -191,7 +193,10 @@ func (m *TOTPManager) Confirm(userID int64, password, code string) ([]string, er
 // VerifyLoginCode accepts either a TOTP value or a one-time recovery code.
 // Recovery-code removal occurs in the same transaction as verification.
 func (m *TOTPManager) VerifyLoginCode(userID int64, code string) error {
-	return m.db.Transaction(func(tx *gorm.DB) error {
+	if !validLoginCodeFormat(code) {
+		return ErrSecondFactorFormat
+	}
+	return m.transaction(func(tx *gorm.DB) error {
 		var record models.UserMFA
 		if err := tx.First(&record, "user_id = ? AND enabled = ?", userID, true).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -248,7 +253,7 @@ func (m *TOTPManager) VerifyLoginCode(userID int64, code string) error {
 }
 
 func (m *TOTPManager) Disable(userID int64, password, code string) error {
-	return m.db.Transaction(func(tx *gorm.DB) error {
+	return m.transaction(func(tx *gorm.DB) error {
 		user, record, err := loadUserAndMFA(tx, userID)
 		if err != nil {
 			return err
@@ -290,7 +295,7 @@ func (m *TOTPManager) Disable(userID int64, password, code string) error {
 
 func (m *TOTPManager) RegenerateRecoveryCodes(userID int64, password, code string) ([]string, error) {
 	var recoveryCodes []string
-	err := m.db.Transaction(func(tx *gorm.DB) error {
+	err := m.transaction(func(tx *gorm.DB) error {
 		user, record, err := loadUserAndMFA(tx, userID)
 		if err != nil {
 			return err
@@ -328,6 +333,24 @@ func (m *TOTPManager) RegenerateRecoveryCodes(userID int64, password, code strin
 		return tx.Save(record).Error
 	})
 	return recoveryCodes, err
+}
+
+// A WAL reader cannot upgrade an outdated snapshot to a writer. busy_timeout
+// does not resolve SQLITE_BUSY_SNAPSHOT; retry the entire rolled-back transaction
+// so password/MFA state and one-time consumption are checked against fresh data.
+func (m *TOTPManager) transaction(action func(*gorm.DB) error) error {
+	const attempts = 6
+	for attempt := 0; ; attempt++ {
+		err := m.db.Transaction(action)
+		var sqliteError interface{ Code() int }
+		if err == nil || m.db.Dialector.Name() != "sqlite" ||
+			!errors.As(err, &sqliteError) ||
+			(sqliteError.Code()&0xff != 5 && sqliteError.Code()&0xff != 6) ||
+			attempt+1 >= attempts {
+			return err
+		}
+		time.Sleep(time.Duration(attempt+1) * 20 * time.Millisecond)
+	}
 }
 
 func loadUserAndMFA(tx *gorm.DB, userID int64) (*models.User, *models.UserMFA, error) {
@@ -399,10 +422,10 @@ func generateRecoveryCodes() ([]string, error) {
 			return nil, err
 		}
 		value := encoding.EncodeToString(random)
-		if len(value) < 10 {
+		if len(value) < recoveryCodeLength {
 			continue
 		}
-		codes = append(codes, value[:5]+"-"+value[5:10])
+		codes = append(codes, value[:recoveryCodeLength/2]+"-"+value[recoveryCodeLength/2:recoveryCodeLength])
 	}
 	return codes, nil
 }
@@ -433,7 +456,7 @@ func consumeRecoveryCode(userID int64, hashes []string, code string) (bool, []st
 }
 
 func recoveryCodeHash(userID int64, code string) (string, error) {
-	code = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(code), "-", ""))
+	code = normalizeRecoveryCode(code)
 	key, err := utils.DeriveCredentialSubkey(
 		credentialPurpose(utils.CredentialPurposeRecoveryCode, userID),
 	)
@@ -443,6 +466,36 @@ func recoveryCodeHash(userID int64, code string) (string, error) {
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(code))
 	return fmt.Sprintf("%x", mac.Sum(nil)), nil
+}
+
+func normalizeRecoveryCode(code string) string {
+	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(code), "-", ""))
+}
+
+func validLoginCodeFormat(code string) bool {
+	code = strings.TrimSpace(code)
+	if len(code) == totpDigits {
+		digits := true
+		for _, ch := range code {
+			if ch < '0' || ch > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			return true
+		}
+	}
+	code = normalizeRecoveryCode(code)
+	if len(code) != recoveryCodeLength {
+		return false
+	}
+	for _, ch := range code {
+		if !(ch >= 'A' && ch <= 'Z') && !(ch >= '2' && ch <= '7') {
+			return false
+		}
+	}
+	return true
 }
 
 func credentialPurpose(base string, userID int64) string {

@@ -115,31 +115,12 @@ func UpdatePanelNetwork(request UpdatePanelNetworkRequest) (*PanelNetworkSetting
 	if err != nil {
 		return nil, err
 	}
-	next := normalizeManagedPanelConfig(managedPanelConfig{
-		Network: panelServer.PanelConfig{
-			BindAddress:     request.BindAddress,
-			HTTPPort:        request.HTTPPort,
-			HTTPSEnabled:    request.HTTPSEnabled,
-			HTTPSPort:       request.HTTPSPort,
-			CertificateFile: request.HTTPSCertificateFile,
-			PrivateKeyFile:  request.HTTPSPrivateKeyFile,
-			TrustedProxies:  request.TrustedProxies,
-		},
-		PanelEntryEnabled: request.PanelEntryEnabled,
-		PanelEntryPath:    request.PanelEntryPath,
-	})
-	if request.RotatePanelEntry {
-		next.PanelEntryEnabled = true
-		next.PanelEntryPath = generatePanelEntryPath()
-	}
-	if next.PanelEntryEnabled && next.PanelEntryPath == "" {
-		next.PanelEntryPath = generatePanelEntryPath()
+	next, err := preparePanelNetworkRequest(request)
+	if err != nil {
+		return nil, err
 	}
 	if !next.PanelEntryEnabled && next.PanelEntryPath == "" {
 		next.PanelEntryPath = currentStored.PanelEntryPath
-	}
-	if err := validateManagedPanelConfig(next); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNetworkConfigInvalid, err)
 	}
 
 	current := effectiveManagedPanelConfig()
@@ -181,7 +162,10 @@ func UpdatePanelNetwork(request UpdatePanelNetworkRequest) (*PanelNetworkSetting
 		return nil, err
 	}
 
-	restartRequired := !reflect.DeepEqual(next, current)
+	// The entry guard reads the runtime path directly. Only listener/TLS/proxy
+	// changes need a service restart; entry-only edits must not consume systemd's
+	// start-limit budget during repeated enable/rotate/disable operations.
+	restartRequired := !reflect.DeepEqual(next.Network, current.Network)
 	autoApplySupported := restartRequired &&
 		panelNetworkAutoApplySupported(context.Background())
 	if !autoApplySupported {
@@ -263,6 +247,44 @@ func effectiveManagedPanelConfig() managedPanelConfig {
 		PanelEntryEnabled: system.PanelEntryEnabled,
 		PanelEntryPath:    system.PanelEntryPath,
 	})
+}
+
+// ValidatePanelNetworkRequest shares execution's normalization and validation
+// without binding sockets, modifying firewall rules, or persisting settings.
+func ValidatePanelNetworkRequest(request UpdatePanelNetworkRequest) error {
+	_, err := preparePanelNetworkRequest(request)
+	return err
+}
+
+func preparePanelNetworkRequest(request UpdatePanelNetworkRequest) (managedPanelConfig, error) {
+	entryPath := strings.TrimSpace(request.PanelEntryPath)
+	if request.PanelEntryEnabled && !request.RotatePanelEntry && entryPath != "" && !strings.HasPrefix(entryPath, "/") {
+		return managedPanelConfig{}, fmt.Errorf("%w: system.panelEntryPath must start with /", ErrNetworkConfigInvalid)
+	}
+	next := normalizeManagedPanelConfig(managedPanelConfig{
+		Network: panelServer.PanelConfig{
+			BindAddress:     request.BindAddress,
+			HTTPPort:        request.HTTPPort,
+			HTTPSEnabled:    request.HTTPSEnabled,
+			HTTPSPort:       request.HTTPSPort,
+			CertificateFile: request.HTTPSCertificateFile,
+			PrivateKeyFile:  request.HTTPSPrivateKeyFile,
+			TrustedProxies:  request.TrustedProxies,
+		},
+		PanelEntryEnabled: request.PanelEntryEnabled,
+		PanelEntryPath:    request.PanelEntryPath,
+	})
+	if request.RotatePanelEntry {
+		next.PanelEntryEnabled = true
+		next.PanelEntryPath = generatePanelEntryPath()
+	}
+	if next.PanelEntryEnabled && next.PanelEntryPath == "" {
+		next.PanelEntryPath = generatePanelEntryPath()
+	}
+	if err := validateManagedPanelConfig(next); err != nil {
+		return managedPanelConfig{}, fmt.Errorf("%w: %v", ErrNetworkConfigInvalid, err)
+	}
+	return next, nil
 }
 
 func normalizeManagedPanelConfig(config managedPanelConfig) managedPanelConfig {
