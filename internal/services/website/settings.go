@@ -534,7 +534,31 @@ func (service *Service) ReadLog(id int64, logType string, lineLimit int) (*Websi
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return nil, errors.New("网站日志路径不安全")
 	}
-	file, err := os.Open(logPath)
+	rootInfo, err := os.Lstat(logRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return &WebsiteLogDocument{Type: logType, Path: logPath}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("网站日志根目录必须是真实目录")
+	}
+	directory, err := os.OpenRoot(logRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return &WebsiteLogDocument{Type: logType, Path: logPath}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer directory.Close()
+	openedInfo, err := directory.Stat(".")
+	if err != nil || !os.SameFile(rootInfo, openedInfo) {
+		return nil, errors.New("网站日志根目录在读取前发生变化")
+	}
+	// Descriptor-relative access rejects both direct and chained symlinks
+	// outside the configured log directory, including concurrent replacements.
+	file, err := directory.Open(relative)
 	if errors.Is(err, os.ErrNotExist) {
 		return &WebsiteLogDocument{Type: logType, Path: logPath}, nil
 	}
@@ -557,7 +581,7 @@ func (service *Service) ReadLog(id int64, logType string, lineLimit int) (*Websi
 	if _, err := file.Seek(start, io.SeekStart); err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(file)
+	data, err := io.ReadAll(io.LimitReader(file, maxTailBytes))
 	if err != nil {
 		return nil, err
 	}

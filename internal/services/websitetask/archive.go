@@ -143,6 +143,9 @@ func buildArchiveWithRootState(
 			return nil, 0, "", err
 		}
 	}
+	if err := validateArchiveLinks(ctx, manifest.Files); err != nil {
+		return nil, 0, "", err
+	}
 	if database != nil {
 		size, checksum, err := writeRegularArchiveFile(
 			ctx,
@@ -507,6 +510,9 @@ func extractArchive(
 			return nil, fmt.Errorf("website backup entry %s failed integrity verification", expected.Path)
 		}
 	}
+	if err := validateArchiveLinks(ctx, manifest.Files); err != nil {
+		return nil, err
+	}
 	if manifest.Database != nil {
 		if manifest.Database.Entry != archiveDatabaseName {
 			return nil, errors.New("website backup database entry is invalid")
@@ -528,6 +534,56 @@ func extractArchive(
 	return &extractedArchive{
 		Manifest: manifest, SiteRoot: siteRoot, DatabasePath: databasePath,
 	}, nil
+}
+
+// Resolve the archived link graph, not the live filesystem. This preserves
+// in-root dangling links while detecting escapes through other links. Process
+// '..' only after expanding links: filepath.Clean would hide such escapes.
+// Backup creation and restoration must accept the same graph.
+func validateArchiveLinks(ctx context.Context, files []archiveFile) error {
+	links := make(map[string]string)
+	seen := make(map[string]struct{}, len(files))
+	for _, entry := range files {
+		if _, exists := seen[entry.Path]; exists {
+			return fmt.Errorf("website backup manifest contains duplicate entry %s", entry.Path)
+		}
+		seen[entry.Path] = struct{}{}
+		if entry.Type == "symlink" {
+			links[entry.Path] = filepath.ToSlash(entry.LinkTarget)
+		}
+	}
+	for name := range links {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pending := strings.Split(name, "/")
+		var resolved []string
+		followed := 0
+		for len(pending) > 0 {
+			part := pending[0]
+			pending = pending[1:]
+			switch part {
+			case "", ".":
+				continue
+			case "..":
+				if len(resolved) == 0 {
+					return fmt.Errorf("website backup symlink %s escapes the site root", name)
+				}
+				resolved = resolved[:len(resolved)-1]
+			default:
+				resolved = append(resolved, part)
+				if target, ok := links[strings.Join(resolved, "/")]; ok {
+					followed++
+					if followed > 40 || filepath.IsAbs(target) {
+						return fmt.Errorf("website backup symlink %s is cyclic, too deeply nested, or absolute", name)
+					}
+					resolved = resolved[:len(resolved)-1]
+					pending = append(strings.Split(target, "/"), pending...)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func extractRegular(

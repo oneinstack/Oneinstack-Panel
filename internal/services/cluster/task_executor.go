@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -132,6 +133,19 @@ func extractWebsiteContent(root string, archiveData []byte) error {
 	if root == "." || !filepath.IsAbs(root) || !clusterManagedPath(root) {
 		return errors.New("website root is invalid for content sync")
 	}
+	rootInfo, err := os.Lstat(root)
+	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("website content sync requires a real root directory")
+	}
+	directory, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	openedInfo, err := directory.Stat(".")
+	if err != nil || !os.SameFile(rootInfo, openedInfo) {
+		return errors.New("website root changed before content sync")
+	}
 	reader, err := gzip.NewReader(bytes.NewReader(archiveData))
 	if err != nil {
 		return err
@@ -151,9 +165,8 @@ func extractWebsiteContent(root string, archiveData []byte) error {
 		if name == "." || name == ".." || filepath.IsAbs(name) || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
 			return errors.New("website archive contains an unsafe path")
 		}
-		target := filepath.Join(root, name)
 		if header.Typeflag == tar.TypeDir {
-			if err := os.MkdirAll(target, 0750); err != nil {
+			if err := directory.MkdirAll(name, 0750); err != nil {
 				return err
 			}
 			continue
@@ -161,14 +174,14 @@ func extractWebsiteContent(root string, archiveData []byte) error {
 		if header.Typeflag != tar.TypeReg || header.Size < 0 || header.Size > maxWebsiteSyncBytes || total+header.Size > maxWebsiteSyncBytes {
 			return errors.New("website archive contains an unsupported or oversized file")
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0750); err != nil {
+		if err := directory.MkdirAll(filepath.Dir(name), 0750); err != nil {
 			return err
 		}
-		tmp, err := os.CreateTemp(filepath.Dir(target), ".oneinstack-content-*")
+		tmpName := filepath.Join(filepath.Dir(name), ".oneinstack-content-"+rand.Text())
+		tmp, err := directory.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
 		}
-		tmpName := tmp.Name()
 		_, copyErr := io.CopyN(tmp, tarReader, header.Size)
 		if copyErr == nil {
 			copyErr = tmp.Chmod(os.FileMode(header.Mode & 0777))
@@ -177,10 +190,10 @@ func extractWebsiteContent(root string, archiveData []byte) error {
 			copyErr = closeErr
 		}
 		if copyErr == nil {
-			copyErr = os.Rename(tmpName, target)
+			copyErr = directory.Rename(tmpName, name)
 		}
 		if copyErr != nil {
-			_ = os.Remove(tmpName)
+			_ = directory.Remove(tmpName)
 			return copyErr
 		}
 		total += header.Size
