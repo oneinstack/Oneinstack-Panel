@@ -4,9 +4,9 @@
   "packages": [
     {
       "component": "adminer",
-      "version": "1.0.12",
-      "sha256": "5ce83018ef04325c297d567131988786373e3d75d289f755e1a935f1a81e5435",
-      "sourceCommit": "9bb99846f2957805b68a911849ca0ea71529bd55"
+      "version": "1.0.13",
+      "sha256": "3b6cd5a0f66effa96b1252b787302193b54dfb3d828937aac97df59a5ee2068a",
+      "sourceCommit": "b5ead8504de8a546928a34024deb942fdcea100a"
     },
     {
       "component": "apache",
