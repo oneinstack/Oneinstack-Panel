@@ -933,6 +933,7 @@ var englishTerms = map[string]string{
 }
 
 var englishErrorTexts = map[string]string{
+	"Apache 安全升级未完成，请选择已发布的 Apache 2.4.71+ 组件包，并同步更新 nghttp2 和 APR-util 依赖":              "Apache security remediation is incomplete. Select a published Apache 2.4.71+ component package with updated nghttp2 and APR-util dependencies.",
 	"Adminer 安全升级未完成，请选择已发布的 Adminer 6.3.1+，并使用 PHP 5.4+；旧版本存在 SQLite 文件写入及 HTML 属性注入风险": "Adminer security remediation is incomplete. Select a published Adminer 6.3.1+ release with PHP 5.4+; older releases have SQLite file-write and login-page injection risks.",
 	"PHP-FPM 不支持平滑重载，请先修复托管服务的重载能力，再安装或配置 Adminer":                                       "PHP-FPM does not support graceful reload. Repair the managed service reload capability before installing or configuring Adminer.",
 	"PHP-FPM 平滑重载失败，Adminer 正在恢复原文件和访问策略，请检查服务日志后重试":                                     "PHP-FPM graceful reload failed. Adminer is restoring the previous files and access policy. Check the service logs before retrying.",
