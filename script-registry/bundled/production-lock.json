@@ -1,24 +1,120 @@
-{"schemaVersion":1,"centerCommit":"52c1a322d7efa4f93f32f1b3b3a3de669dab07a1","packages":[
-  {"component":"adminer","version":"1.0.9","sha256":"8c9ec71f1b6c6a772a55baca61a76cbf094103a7009d321994d03648645bd161"},
-  {"component":"apache","version":"1.0.17","sha256":"e29b496f17be042b51f9069d1aaa16e70fa59f3fc52af8dd500f69538069004c","sourceCommit":"7937314dc89737b6039f87d4e9e2e18dd5a93158"},
-  {"component":"caddy","version":"1.0.22","sha256":"fc298d2a630d61dbed6dbdca1cc7e72ca5eb5fd55876f44d8ac7eec3e59a4c47"},
-  {"component":"clamav","version":"1.0.26","sha256":"7488caf12db1b209c4061e31d652aa5ac570c9d9665f331d2635503308f82897","sourceCommit":"7937314dc89737b6039f87d4e9e2e18dd5a93158"},
-  {"component":"docker","version":"1.0.14","sha256":"5542b4b3ffd0888cc926a7f1c502cdf14523255d86836a38bdd591117c46a098"},
-  {"component":"docker-compose","version":"1.0.5","sha256":"9955714a3fdf45c3db7eb9708dd4f8a6713a4056a2b1dd8351193dd44f529c68"},
-  {"component":"fail2ban","version":"1.0.11","sha256":"6264e286edd85f0b271856950d326c3bd59be9dc295e194f45164a72c60b5be3"},
-  {"component":"firewalld","version":"1.0.13","sha256":"3175f6fcf66e726e01f7ae570ae0c7878530e7bd0acff56f57900648fe1003f2"},
-  {"component":"halo","version":"1.0.11","sha256":"c52568dcb279d8db5a04941d0d46b8d173579c7cccf281f62c3d0f8c92b05c19"},
-  {"component":"mariadb","version":"2.0.9","sha256":"2ec8a6d4c4d6b35c654a951fca4bcde7bd74248c61cf0780dc9e22e6800ce57c"},
-  {"component":"mongodb","version":"1.0.17","sha256":"35d91a5b0ef3d9e7daac074805b20571b2ba3471eb530c3bbb71deb4d8bcdd79"},
-  {"component":"mysql","version":"1.0.33","sha256":"e5bc898c21bfe18c3c5e4c001226def4ffc6887065e471d96c97d822ed476ea9"},
-  {"component":"nginx","version":"1.0.22","sha256":"d31e6585bd0aca20c3c87f3a718d40eddfd2b25fbdf05450ba6f2015890b0946"},
-  {"component":"nodejs","version":"1.0.8","sha256":"bd44d3bd4cbcbf08ad81ae2032e13adc5f3f6245d8f8f84895817c7d56cc5172"},
-  {"component":"openresty","version":"1.0.17","sha256":"fede12cbea37c181890a44a0776992bdc064f8ada4b9c04a0d9fc32cca408df7"},
-  {"component":"opensearch","version":"1.0.7","sha256":"7c1cd87a105915c99f34a273c4129a12bc1b1038103a7aa111bcebacfc063311"},
-  {"component":"php","version":"1.0.38","sha256":"6ea68cadbcadcdcfac8b3f184a45c40a30c4125d549c1fd70d0d01378ed55c80","sourceCommit":"bd637efa0f342382693b7dc54dd4bbfd711a3019"},
-  {"component":"phpmyadmin","version":"1.0.23","sha256":"cbe9d36ed9bf345c88f17910a81aa6e41c875cd99f39395dc144854af6fa36f9"},
-  {"component":"redis","version":"1.0.22","sha256":"a8e45676fcdb4822c9bb14da540fd05391675878705a35888a119355347302f3"},
-  {"component":"tengine","version":"1.0.15","sha256":"05cc8931d6a5f3e7ccb6a43d04212688ff9b99e3dc0138c84635f86fb8978e73"},
-  {"component":"tomcat","version":"2.0.21","sha256":"6b9a0f451764f33999621bd80c7ab5f9b7a7a1416fb1d2eda503bf21fc0f5a69"},
-  {"component":"webdav","version":"1.0.6","sha256":"8a25e14cb06661ed976969ac3726270a41d9b0b4feeae5a90215745d8beea380"}
-]}
+{
+  "schemaVersion": 1,
+  "centerCommit": "52c1a322d7efa4f93f32f1b3b3a3de669dab07a1",
+  "packages": [
+    {
+      "component": "adminer",
+      "version": "1.0.12",
+      "sha256": "5ce83018ef04325c297d567131988786373e3d75d289f755e1a935f1a81e5435",
+      "sourceCommit": "9bb99846f2957805b68a911849ca0ea71529bd55"
+    },
+    {
+      "component": "apache",
+      "version": "1.0.17",
+      "sha256": "e29b496f17be042b51f9069d1aaa16e70fa59f3fc52af8dd500f69538069004c",
+      "sourceCommit": "7937314dc89737b6039f87d4e9e2e18dd5a93158"
+    },
+    {
+      "component": "caddy",
+      "version": "1.0.22",
+      "sha256": "fc298d2a630d61dbed6dbdca1cc7e72ca5eb5fd55876f44d8ac7eec3e59a4c47"
+    },
+    {
+      "component": "clamav",
+      "version": "1.0.26",
+      "sha256": "7488caf12db1b209c4061e31d652aa5ac570c9d9665f331d2635503308f82897",
+      "sourceCommit": "7937314dc89737b6039f87d4e9e2e18dd5a93158"
+    },
+    {
+      "component": "docker",
+      "version": "1.0.14",
+      "sha256": "5542b4b3ffd0888cc926a7f1c502cdf14523255d86836a38bdd591117c46a098"
+    },
+    {
+      "component": "docker-compose",
+      "version": "1.0.5",
+      "sha256": "9955714a3fdf45c3db7eb9708dd4f8a6713a4056a2b1dd8351193dd44f529c68"
+    },
+    {
+      "component": "fail2ban",
+      "version": "1.0.11",
+      "sha256": "6264e286edd85f0b271856950d326c3bd59be9dc295e194f45164a72c60b5be3"
+    },
+    {
+      "component": "firewalld",
+      "version": "1.0.13",
+      "sha256": "3175f6fcf66e726e01f7ae570ae0c7878530e7bd0acff56f57900648fe1003f2"
+    },
+    {
+      "component": "halo",
+      "version": "1.0.11",
+      "sha256": "c52568dcb279d8db5a04941d0d46b8d173579c7cccf281f62c3d0f8c92b05c19"
+    },
+    {
+      "component": "mariadb",
+      "version": "2.0.9",
+      "sha256": "2ec8a6d4c4d6b35c654a951fca4bcde7bd74248c61cf0780dc9e22e6800ce57c"
+    },
+    {
+      "component": "mongodb",
+      "version": "1.0.17",
+      "sha256": "35d91a5b0ef3d9e7daac074805b20571b2ba3471eb530c3bbb71deb4d8bcdd79"
+    },
+    {
+      "component": "mysql",
+      "version": "1.0.33",
+      "sha256": "e5bc898c21bfe18c3c5e4c001226def4ffc6887065e471d96c97d822ed476ea9"
+    },
+    {
+      "component": "nginx",
+      "version": "1.0.22",
+      "sha256": "d31e6585bd0aca20c3c87f3a718d40eddfd2b25fbdf05450ba6f2015890b0946"
+    },
+    {
+      "component": "nodejs",
+      "version": "1.0.8",
+      "sha256": "bd44d3bd4cbcbf08ad81ae2032e13adc5f3f6245d8f8f84895817c7d56cc5172"
+    },
+    {
+      "component": "openresty",
+      "version": "1.0.17",
+      "sha256": "fede12cbea37c181890a44a0776992bdc064f8ada4b9c04a0d9fc32cca408df7"
+    },
+    {
+      "component": "opensearch",
+      "version": "1.0.7",
+      "sha256": "7c1cd87a105915c99f34a273c4129a12bc1b1038103a7aa111bcebacfc063311"
+    },
+    {
+      "component": "php",
+      "version": "1.0.38",
+      "sha256": "6ea68cadbcadcdcfac8b3f184a45c40a30c4125d549c1fd70d0d01378ed55c80",
+      "sourceCommit": "bd637efa0f342382693b7dc54dd4bbfd711a3019"
+    },
+    {
+      "component": "phpmyadmin",
+      "version": "1.0.23",
+      "sha256": "cbe9d36ed9bf345c88f17910a81aa6e41c875cd99f39395dc144854af6fa36f9"
+    },
+    {
+      "component": "redis",
+      "version": "1.0.22",
+      "sha256": "a8e45676fcdb4822c9bb14da540fd05391675878705a35888a119355347302f3"
+    },
+    {
+      "component": "tengine",
+      "version": "1.0.15",
+      "sha256": "05cc8931d6a5f3e7ccb6a43d04212688ff9b99e3dc0138c84635f86fb8978e73"
+    },
+    {
+      "component": "tomcat",
+      "version": "2.0.21",
+      "sha256": "6b9a0f451764f33999621bd80c7ab5f9b7a7a1416fb1d2eda503bf21fc0f5a69"
+    },
+    {
+      "component": "webdav",
+      "version": "1.0.6",
+      "sha256": "8a25e14cb06661ed976969ac3726270a41d9b0b4feeae5a90215745d8beea380"
+    }
+  ]
+}

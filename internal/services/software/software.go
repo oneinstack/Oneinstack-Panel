@@ -922,8 +922,8 @@ func normalizeExactVersionPresentation(item *output.Software) {
 	}
 	key := strings.ToLower(strings.TrimSpace(item.Key))
 	component := strings.ToLower(strings.TrimSpace(item.Component))
-	if key != "mongodb" && key != "mariadb" && key != "php" && key != "webserver" && key != "nginx" && key != "openresty" && key != "caddy" && key != "apache" &&
-		component != "mongodb" && component != "mariadb" && component != "php" && component != "nginx" && component != "openresty" && component != "caddy" && component != "apache" {
+	if key != "mongodb" && key != "mariadb" && key != "php" && key != "adminer" && key != "webserver" && key != "nginx" && key != "openresty" && key != "caddy" && key != "apache" &&
+		component != "mongodb" && component != "mariadb" && component != "php" && component != "adminer" && component != "nginx" && component != "openresty" && component != "caddy" && component != "apache" {
 		return
 	}
 	options := make([]output.VersionOption, 0, len(item.VersionOptions))
@@ -938,7 +938,7 @@ func normalizeExactVersionPresentation(item *output.Software) {
 		if version == "" || !versionPattern.MatchString(version) || !option.Enabled || !option.Installable {
 			continue
 		}
-		if (key == "php" || component == "php") && ValidatePHPInstallationVersion(version) != nil {
+		if ValidateInstallationSecurity(key, version) != nil || ValidateInstallationSecurity(component, version) != nil {
 			continue
 		}
 		option.Line = ""
@@ -1043,6 +1043,9 @@ func normalizeSoftwareUpgrade(item *output.Software) {
 	latestPackageVersion := strings.TrimSpace(item.LatestPackageVersion)
 	packageUpdate := installedPackageVersion != "" && latestPackageVersion != "" &&
 		scriptregistry.ComparePackageVersions(latestPackageVersion, installedPackageVersion) > 0
+	if strings.EqualFold(component, "adminer") && ValidateInstallationSecurity(component, installedVersion) != nil {
+		item.SecurityWarning = adminerSecurityMessage
+	}
 	if strings.EqualFold(component, "php") {
 		if ValidatePHPInstallationVersion(installedVersion) != nil {
 			item.SecurityWarning = phpSecurityMessage

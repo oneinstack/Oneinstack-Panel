@@ -768,8 +768,8 @@ func (installer *Installer) getInstallScriptForPreview(ctx context.Context, para
 }
 
 func (installer *Installer) getInstallScriptWithMode(ctx context.Context, params *input.InstallParams, actionName string, preview bool) (*script.ScriptInfo, error) {
-	if params != nil && strings.EqualFold(params.Key, "php") {
-		if err := ValidatePHPInstallationVersion(params.Version); err != nil {
+	if params != nil && (actionName == "install" || actionName == "upgrade") {
+		if err := ValidateInstallationSecurity(params.Key, params.Version); err != nil {
 			return nil, err
 		}
 	}
@@ -1034,10 +1034,12 @@ func scriptInfoFromPackage(componentPackage scriptregistry.Package, actionName s
 	if softwareVersion == "" && len(manifest.Component.SoftwareVersions) == 1 {
 		softwareVersion = strings.TrimSpace(manifest.Component.SoftwareVersions[0])
 	}
-	if manifest.Component.ID == "php" && (actionName == "install" || actionName == "upgrade") {
-		if err := ValidatePHPInstallationVersion(softwareVersion); err != nil {
+	if actionName == "install" || actionName == "upgrade" {
+		if err := ValidateInstallationSecurity(manifest.Component.ID, softwareVersion); err != nil {
 			return nil, err
 		}
+	}
+	if manifest.Component.ID == "php" && (actionName == "install" || actionName == "upgrade") {
 		pinnedSource := false
 		if manifest.Sources != nil {
 			for _, source := range manifest.Sources.Releases {
