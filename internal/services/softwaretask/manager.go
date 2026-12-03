@@ -1242,7 +1242,7 @@ func (m *Manager) run(item queuedTask) {
 	code := classifyExecutionError(err)
 	message := safeErrorMessage(err)
 	if task.Component == "php" && (task.Operation == "install" || task.Operation == "upgrade") {
-		message += "；PHP 安全升级未完成，原版本可能仍受 CVE-2026-109618 / CVE-2026-109619 影响"
+		message += "；PHP 安全升级未完成，原版本可能仍受 GHSA-658j-r8rw-q6mx / CVE-2026-109618 / CVE-2026-109619 影响"
 	}
 	_ = reporter.finish(models.SoftwareTaskStatusFailed, code, message)
 }
@@ -2048,7 +2048,9 @@ func safeMessageForErrorCode(code string) string {
 	case "RUNTIME_GROUP_LOCK_FAILED":
 		return "无法获取运行组操作锁，组件操作尚未执行；请检查 Panel 服务日志、数据库写入权限和磁盘空间后重试"
 	case "PHP_SECURITY_UPDATE_REQUIRED":
-		return "PHP 安全升级未完成，当前版本可能仍受 CVE-2026-109618 / CVE-2026-109619 影响；请选择已发布的 PHP 8.2.35+、8.3.36+、8.4.27+ 或 8.5.12+，旧分支迁移需显式选择目标版本"
+		return "PHP 安全升级未完成，当前版本可能仍受 GHSA-658j-r8rw-q6mx / CVE-2026-109618 / CVE-2026-109619 影响；请选择已发布的 PHP 8.2.36+、8.3.37+、8.4.28+ 或 8.5.13+，旧分支迁移需显式选择目标版本"
+	case "PHP_SESSION_UPLOAD_PROGRESS_UNSAFE":
+		return "PHP Session upload progress 存在冲突配置，请关闭额外 INI 或 FPM 池中的启用项后重试安全升级"
 	case "PHP_EXTENSION_MIGRATION_REQUIRED":
 		return "检测到需要迁移的 PHP 扩展，请先准备与目标 PHP ABI 兼容的扩展；原配置和服务未替换"
 	case "CENTER_UNAVAILABLE":
