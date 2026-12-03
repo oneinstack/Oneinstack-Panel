@@ -124,10 +124,31 @@ func ValidationStageOf(err error) ValidationStage {
 	return "unknown"
 }
 
+// BackupFormatError describes only public file-format facts, never host paths.
+type BackupFormatError struct{ Kind string }
+
+func (e *BackupFormatError) Error() string { return "invalid panel backup format: " + e.Kind }
+func (e *BackupFormatError) Unwrap() error { return ErrInvalidBackup }
+
 // ValidationFailureMessage is safe to persist in restore status and logs.
 // It deliberately omits the wrapped error because it may contain paths or
 // implementation details from the host.
 func ValidationFailureMessage(err error) string {
+	var format *BackupFormatError
+	if errors.As(err, &format) {
+		switch format.Kind {
+		case "short":
+			return "备份文件为空或过短，无法读取 OneinStack 备份头"
+		case "magic":
+			return "文件不是 OneinStack 加密备份，请上传面板导出的 .onebak 文件"
+		case "header":
+			return "备份头已损坏或版本不受支持，请重新导出备份"
+		case "payload":
+			return "备份数据不完整或已损坏，请重新上传完整备份"
+		case "limit":
+			return "备份文件超过允许的大小限制"
+		}
+	}
 	switch ValidationStageOf(err) {
 	case ValidationStageIntegrity:
 		return "备份文件完整性校验失败"

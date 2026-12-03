@@ -239,9 +239,13 @@ func (m *Manager) Import(ctx context.Context, source io.Reader, passphrase strin
 		temporary.Close()
 		return BackupInfo{}, err
 	}
-	if written < 1 || written > maxEncryptedBytes {
+	if written < 1 {
 		temporary.Close()
-		return BackupInfo{}, fmt.Errorf("%w: encrypted archive exceeds configured limit", ErrInvalidBackup)
+		return BackupInfo{}, &BackupFormatError{Kind: "short"}
+	}
+	if written > maxEncryptedBytes {
+		temporary.Close()
+		return BackupInfo{}, &BackupFormatError{Kind: "limit"}
 	}
 	if err := temporary.Sync(); err != nil {
 		temporary.Close()

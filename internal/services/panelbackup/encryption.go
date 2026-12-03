@@ -156,23 +156,26 @@ func decryptArchive(sourcePath, destinationPath, passphrase string, maxPlaintext
 	defer source.Close()
 	reader := bufio.NewReader(source)
 	magic := make([]byte, len(backupMagic))
-	if _, err := io.ReadFull(reader, magic); err != nil || string(magic) != backupMagic {
-		return encryptionHeader{}, ErrInvalidBackup
+	if _, err := io.ReadFull(reader, magic); err != nil {
+		return encryptionHeader{}, &BackupFormatError{Kind: "short"}
+	}
+	if string(magic) != backupMagic {
+		return encryptionHeader{}, &BackupFormatError{Kind: "magic"}
 	}
 	var headerSize uint32
 	if err := binary.Read(reader, binary.BigEndian, &headerSize); err != nil ||
 		headerSize == 0 || headerSize > maxHeaderBytes {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "header"}
 	}
 	headerBytes := make([]byte, int(headerSize))
 	if _, err := io.ReadFull(reader, headerBytes); err != nil {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "header"}
 	}
 	var header encryptionHeader
 	decoder := json.NewDecoder(bytes.NewReader(headerBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&header); err != nil {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "header"}
 	}
 	if err := ensureJSONEOF(decoder); err != nil {
 		return encryptionHeader{}, err
@@ -181,15 +184,15 @@ func decryptArchive(sourcePath, destinationPath, passphrase string, maxPlaintext
 		header.N != 1<<15 || header.R != 8 || header.P != 1 ||
 		header.Cipher != "XChaCha20-Poly1305" || header.ChunkSize != encryptionChunkSize ||
 		header.CreatedAt.IsZero() {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "header"}
 	}
 	salt, err := base64.StdEncoding.DecodeString(header.Salt)
 	if err != nil || len(salt) != 16 {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "header"}
 	}
 	noncePrefix, err := base64.StdEncoding.DecodeString(header.NoncePrefix)
 	if err != nil || len(noncePrefix) != 16 {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "header"}
 	}
 	key, err := scrypt.Key([]byte(passphrase), salt, header.N, header.R, header.P, chacha20poly1305.KeySize)
 	if err != nil {
@@ -218,18 +221,18 @@ func decryptArchive(sourcePath, destinationPath, passphrase string, maxPlaintext
 	for {
 		var plaintextSize uint32
 		if err := binary.Read(reader, binary.BigEndian, &plaintextSize); err != nil {
-			return encryptionHeader{}, ErrInvalidBackup
+			return encryptionHeader{}, &BackupFormatError{Kind: "payload"}
 		}
 		if plaintextSize == 0 {
 			break
 		}
 		if plaintextSize > uint32(header.ChunkSize) ||
 			total+int64(plaintextSize) > maxPlaintextBytes {
-			return encryptionHeader{}, ErrInvalidBackup
+			return encryptionHeader{}, &BackupFormatError{Kind: "payload"}
 		}
 		ciphertext := make([]byte, int(plaintextSize)+aead.Overhead())
 		if _, err := io.ReadFull(reader, ciphertext); err != nil {
-			return encryptionHeader{}, ErrInvalidBackup
+			return encryptionHeader{}, &BackupFormatError{Kind: "payload"}
 		}
 		plaintext, err := aead.Open(nil, chunkNonce(noncePrefix, index), ciphertext, chunkAAD(headerBytes, index))
 		if err != nil {
@@ -242,7 +245,7 @@ func decryptArchive(sourcePath, destinationPath, passphrase string, maxPlaintext
 		index++
 	}
 	if _, err := reader.Peek(1); err != io.EOF {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "payload"}
 	}
 	if err := destination.Sync(); err != nil {
 		return encryptionHeader{}, err
@@ -276,22 +279,25 @@ func readEncryptionHeader(path string) (encryptionHeader, error) {
 	defer file.Close()
 	reader := bufio.NewReader(file)
 	magic := make([]byte, len(backupMagic))
-	if _, err := io.ReadFull(reader, magic); err != nil || string(magic) != backupMagic {
-		return encryptionHeader{}, ErrInvalidBackup
+	if _, err := io.ReadFull(reader, magic); err != nil {
+		return encryptionHeader{}, &BackupFormatError{Kind: "short"}
+	}
+	if string(magic) != backupMagic {
+		return encryptionHeader{}, &BackupFormatError{Kind: "magic"}
 	}
 	var size uint32
 	if err := binary.Read(reader, binary.BigEndian, &size); err != nil ||
 		size == 0 || size > maxHeaderBytes {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "header"}
 	}
 	content := make([]byte, int(size))
 	if _, err := io.ReadFull(reader, content); err != nil {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "header"}
 	}
 	var header encryptionHeader
 	if err := json.Unmarshal(content, &header); err != nil ||
 		header.SchemaVersion != EncryptionSchema || header.CreatedAt.IsZero() {
-		return encryptionHeader{}, ErrInvalidBackup
+		return encryptionHeader{}, &BackupFormatError{Kind: "header"}
 	}
 	return header, nil
 }
