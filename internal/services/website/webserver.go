@@ -281,6 +281,11 @@ func WebServerStatus() WebServerInfo {
 	if err != nil {
 		return WebServerInfo{Available: false}
 	}
+	// Report the same managed/legacy destination used by site publication.
+	// Resolving without preparation must not create directories or rewrite includes.
+	if service, err := resolveWebsiteService(false); err == nil && service.Publisher != nil {
+		server.SiteConfigDir = service.Publisher.ConfigDir
+	}
 	return server
 }
 
