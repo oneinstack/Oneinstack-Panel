@@ -1,0 +1,238 @@
+schemaVersion: 1
+component:
+    id: apache
+    name: Apache HTTP Server
+    version: 1.0.35
+    softwareVersions:
+        - 2.4.71
+    channel: stable
+    description: Apache HTTP Server 2.4.71 source installer using event MPM, PHP-FPM and a verified offline Bundle.
+compatibility:
+    panel: '>=1.2.36'
+    systems:
+        - {id: ubuntu, versions: ["22.04", "24.04", "26.04"]}
+        - {id: debian, versions: ["12"]}
+        - {id: rocky, versions: ["9"]}
+        - {id: centos, versions: ["7"]}
+    architectures:
+        - amd64
+        - arm64
+dependencies:
+    packages:
+        apt:
+            - acl
+            - build-essential
+            - ca-certificates
+            - curl
+            - gzip
+            - libexpat1-dev
+            - libnghttp2-dev
+            - libpcre2-dev
+            - libssl-dev
+            - libtool
+            - libxml2-dev
+            - pkg-config
+            - tar
+            - zlib1g-dev
+        dnf:
+            - acl
+            - gcc
+            - gcc-c++
+            - make
+            - ca-certificates
+            - curl
+            - gzip
+            - expat-devel
+            - libnghttp2-devel
+            - libtool
+            - libxml2-devel
+            - openssl-devel
+            - pcre2-devel
+            - pkgconfig
+            - tar
+            - zlib-devel
+        yum:
+            - acl
+            - gcc
+            - gcc-c++
+            - make
+            - ca-certificates
+            - curl
+            - gzip
+            - expat-devel
+            - libnghttp2-devel
+            - libtool
+            - libxml2-devel
+            - openssl-devel
+            - pcre2-devel
+            - pkgconfig
+            - tar
+            - zlib-devel
+        zypper:
+            - acl
+            - gcc
+            - gcc-c++
+            - make
+            - ca-certificates
+            - curl
+            - gzip
+            - libexpat-devel
+            - libnghttp2-devel
+            - libopenssl-devel
+            - libpcre2-devel
+            - libtool
+            - libxml2-devel
+            - pkg-config
+            - tar
+            - zlib-devel
+sources:
+    releases:
+        - softwareVersion: 2.4.71
+          architecture: amd64
+          systems: [{id: ubuntu, versions: ["22.04", "24.04", "26.04"]}, {id: debian, versions: ["12"]}, {id: rocky, versions: ["9"]}, {id: centos, versions: ["7"]}]
+          buildId: apache-2.4.71-amd64-oneinstack-1.0.35
+          url: https://downloads.apache.org/httpd/httpd-2.4.71.tar.gz
+          sha256: 6b0433674ded858d2ac01e95345935ce127d5d287471762f0a7f10f4969cbfe8
+        - softwareVersion: 2.4.71
+          architecture: arm64
+          systems: [{id: ubuntu, versions: ["24.04"]}]
+          buildId: apache-2.4.71-arm64-oneinstack-1.0.35
+          url: https://downloads.apache.org/httpd/httpd-2.4.71.tar.gz
+          sha256: 6b0433674ded858d2ac01e95345935ce127d5d287471762f0a7f10f4969cbfe8
+conflicts:
+    - nginx
+    - tengine
+    - openresty
+    - caddy
+runtimeGroup: web-server
+serviceName: oneinstack-httpd
+actions:
+    precheck: scripts/precheck.sh
+    install: scripts/install.sh
+    configure: scripts/configure.sh
+    reload: scripts/reload.sh
+    verify: scripts/verify.sh
+    rollback: scripts/rollback.sh
+    uninstall: scripts/uninstall.sh
+    status: scripts/status.sh
+    start: scripts/start.sh
+    stop: scripts/stop.sh
+    restart: scripts/restart.sh
+    configGet: scripts/config.sh
+    configApply: scripts/config.sh
+parameters:
+    - name: SOFTWARE_VERSION
+      type: string
+      required: true
+      default: "2.4.71"
+      description: Exact Apache HTTP Server version published by Center.
+    - name: port
+      type: port
+      default: "80"
+      description: Apache primary HTTP listener port.
+    - name: PHP_FPM_SOCKET
+      type: path
+      default: /dev/shm/php-cgi.sock
+      description: Optional PHP-FPM Unix socket used when PHP or phpMyAdmin is present.
+    - name: INSTALL_DIR
+      type: path
+      default: /usr/local/apache
+      description: Server-owned fixed Apache installation directory; not editable in Panel.
+    - name: WEB_ROOT
+      type: path
+      default: /data/wwwroot
+      description: Server-owned fixed website root; the default site is created below /data/wwwroot/default.
+    - name: LOG_DIR
+      type: path
+      default: /data/wwwlogs
+      description: Apache access and error log directory; absolute custom paths are supported after parent-chain permission preflight.
+    - name: WEB_VHOST_ROOT
+      type: path
+      default: /usr/local/one/vhost
+      description: Server-owned fixed Panel Web Server virtual host root; not editable in Panel.
+    - name: RUN_USER
+      type: string
+      default: www
+      description: Apache worker process account.
+    - name: RUN_GROUP
+      type: string
+      default: www
+      description: Apache worker process group.
+    - name: ONEINSTACK_INSTALL_MODE
+      type: string
+      default: center
+      description: center downloads verified sources; offline uses a local immutable Bundle.
+    - name: ONEINSTACK_OFFLINE_PACKAGE_PATH
+      type: path
+      description: Required local Bundle path when ONEINSTACK_INSTALL_MODE=offline.
+    - name: UNINSTALL_DATA_POLICY
+      type: string
+      default: preserve
+      description: Preserve or delete Apache component-owned state on uninstall.
+    - name: UNINSTALL_CONFIRM_DATA_DELETION
+      type: boolean
+      default: "false"
+      description: Required confirmation when deleting component-owned state.
+    - name: ONEINSTACK_COMPONENT_STATE
+      type: path
+      default: /var/lib/oneinstack/components
+configuration:
+    applyMode: restart
+    fields:
+        - key: port
+          label: 监听端口
+          type: port
+          default: "80"
+          min: 1
+          max: 65535
+          env: ONEINSTACK_CONFIG_PORT
+          description: Apache 默认 HTTP 监听端口。
+        - key: maxRequestWorkers
+          label: 最大并发请求数
+          type: integer
+          default: "256"
+          min: 1
+          max: 65535
+          env: ONEINSTACK_CONFIG_MAX_REQUEST_WORKERS
+          description: event MPM 允许的最大并发请求数。
+        - key: keepaliveTimeout
+          label: 长连接超时
+          type: integer
+          default: "5"
+          min: 1
+          max: 600
+          unit: 秒
+          env: ONEINSTACK_CONFIG_KEEPALIVE_TIMEOUT
+          description: HTTP Keep-Alive 空闲超时时间。
+        - key: phpFpmSocket
+          label: PHP-FPM Socket
+          type: path
+          default: /dev/shm/php-cgi.sock
+          env: ONEINSTACK_CONFIG_PHP_FPM_SOCKET
+          description: 可选的 PHP-FPM Unix socket；仅在使用 PHP 或 phpMyAdmin 时生效。
+        - key: webRoot
+          label: 网站根目录
+          type: path
+          default: /data/wwwroot
+          env: ONEINSTACK_CONFIG_WEB_ROOT
+          description: 受管网站根目录，仅允许 OneinStack 网站目录。
+        - key: logDir
+          label: 日志目录
+          type: path
+          default: /data/wwwlogs
+          env: ONEINSTACK_CONFIG_LOG_DIR
+          description: Apache 访问日志和错误日志目录。
+timeouts:
+    precheck: 300
+    install: 14400
+    configure: 300
+    verify: 300
+    reload: 180
+    rollback: 900
+    uninstall: 900
+    status: 30
+    start: 180
+    stop: 180
+    restart: 300
+    configGet: 30
+    configApply: 300

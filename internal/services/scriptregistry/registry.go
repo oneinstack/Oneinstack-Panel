@@ -1133,6 +1133,8 @@ func stableCenterErrorCode(code string, status int) string {
 	if status >= http.StatusBadRequest && status < http.StatusInternalServerError &&
 		status != http.StatusRequestTimeout {
 		switch code {
+		case "apache_security_update_required":
+			return "APACHE_SECURITY_UPDATE_REQUIRED"
 		case "adminer_security_update_required":
 			return "ADMINER_SECURITY_UPDATE_REQUIRED"
 		case "php_security_update_required":

@@ -10,9 +10,9 @@
     },
     {
       "component": "apache",
-      "version": "1.0.17",
-      "sha256": "e29b496f17be042b51f9069d1aaa16e70fa59f3fc52af8dd500f69538069004c",
-      "sourceCommit": "7937314dc89737b6039f87d4e9e2e18dd5a93158"
+      "version": "1.0.35",
+      "sha256": "0798fb37ee8ec88368f23e7b5b491534d46c70ab0334f2e7095b391a64ffff00",
+      "sourceCommit": "bc091968d2d2530489013c32b882bf8b308e32c6"
     },
     {
       "component": "caddy",

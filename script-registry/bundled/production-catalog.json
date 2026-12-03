@@ -368,10 +368,18 @@
       {
         "version": "2.4.66",
         "channel": "stable",
+        "enabled": false,
+        "recommended": false,
+        "order": 20,
+        "releaseNotes": "因官方安全公告禁止新装；保留存量运维，请升级至 Apache 2.4.71。"
+      },
+      {
+        "version": "2.4.71",
+        "channel": "stable",
         "enabled": true,
         "recommended": true,
         "order": 10,
-        "releaseNotes": "基于固定 OneinStack 上游提交生成的稳定版组件。"
+        "releaseNotes": "Apache 2.4.71 官方安全版本，配套 nghttp2 1.68.1、APR-util 1.6.6；要求 Panel v1.2.36+，仅开放已验证系统组合。"
       }
     ],
     "parameters": [
@@ -380,8 +388,8 @@
         "name": "软件版本",
         "type": "input",
         "required": true,
-        "placeholder": "2.4.66",
-        "default": "2.4.66"
+        "placeholder": "2.4.71",
+        "default": "2.4.71"
       },
       {
         "key": "port",
