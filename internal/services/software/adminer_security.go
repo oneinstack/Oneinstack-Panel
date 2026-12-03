@@ -25,6 +25,8 @@ func (e *AdminerSecurityUpdateError) UserMessage(locale string) string {
 // and recovered install tasks. Maintenance keeps the installed version usable.
 func ValidateInstallationSecurity(component, version string) error {
 	switch strings.ToLower(strings.TrimSpace(component)) {
+	case "nodejs":
+		return validateNodeJSInstallationVersion(version)
 	case "apache":
 		return validateApacheInstallationVersion(version)
 	case "php":

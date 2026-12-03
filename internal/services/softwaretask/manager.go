@@ -2054,6 +2054,8 @@ func safeMessageForErrorCode(code string) string {
 		return "运行组操作锁已被占用，请等待相关任务结束后重试；若持续占用，请核对任务和锁记录，勿直接删除锁"
 	case "RUNTIME_GROUP_LOCK_FAILED":
 		return "无法获取运行组操作锁，组件操作尚未执行；请检查 Panel 服务日志、数据库写入权限和磁盘空间后重试"
+	case "NODEJS_SECURITY_UPDATE_REQUIRED":
+		return "Node.js 安全升级未完成，请选择已发布的 Node.js 22.23.5+（22.x 分支），并先升级至受支持系统；Node.js 16 已停止安全维护，CentOS 7 不支持新装"
 	case "APACHE_SECURITY_UPDATE_REQUIRED":
 		return "Apache 安全升级未完成，请选择已发布的 Apache 2.4.71+ 组件包，并同步更新 nghttp2 和 APR-util 依赖"
 	case "ADMINER_SECURITY_UPDATE_REQUIRED":

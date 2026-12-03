@@ -922,8 +922,8 @@ func normalizeExactVersionPresentation(item *output.Software) {
 	}
 	key := strings.ToLower(strings.TrimSpace(item.Key))
 	component := strings.ToLower(strings.TrimSpace(item.Component))
-	if key != "mongodb" && key != "mariadb" && key != "php" && key != "adminer" && key != "webserver" && key != "nginx" && key != "openresty" && key != "caddy" && key != "apache" &&
-		component != "mongodb" && component != "mariadb" && component != "php" && component != "adminer" && component != "nginx" && component != "openresty" && component != "caddy" && component != "apache" {
+	if key != "nodejs" && key != "mongodb" && key != "mariadb" && key != "php" && key != "adminer" && key != "webserver" && key != "nginx" && key != "openresty" && key != "caddy" && key != "apache" &&
+		component != "nodejs" && component != "mongodb" && component != "mariadb" && component != "php" && component != "adminer" && component != "nginx" && component != "openresty" && component != "caddy" && component != "apache" {
 		return
 	}
 	options := make([]output.VersionOption, 0, len(item.VersionOptions))
