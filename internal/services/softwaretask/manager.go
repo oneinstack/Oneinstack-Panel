@@ -505,7 +505,9 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 		if request.Version == "" {
 			return nil, errors.New("VERSION_UNSUPPORTED: PHP version line cannot be resolved")
 		}
-		if err := softwareService.ValidatePHPInstallationVersion(request.Version); err != nil {
+	}
+	if request.Operation == "install" || request.Operation == "upgrade" {
+		if err := softwareService.ValidateInstallationSecurity(request.Key, request.Version); err != nil {
 			return nil, err
 		}
 	}
@@ -1109,11 +1111,16 @@ func (m *Manager) run(item queuedTask) {
 		m.finishCanceledBeforeExecution(&task)
 		return
 	}
-	if (task.Operation == "install" || task.Operation == "upgrade") && strings.EqualFold(task.Component, "php") {
-		// ResolvedVersion identifies the component package, not the PHP runtime.
-		if err := softwareService.ValidatePHPInstallationVersion(task.RequestedVersion); err != nil {
+	if task.Operation == "install" || task.Operation == "upgrade" {
+		// ResolvedVersion identifies the component package, not the software release.
+		component := task.Component
+		if strings.TrimSpace(component) == "" {
+			component = task.SoftwareKey
+		}
+		if err := softwareService.ValidateInstallationSecurity(component, task.RequestedVersion); err != nil {
 			reporter := newReporter(m, task.ID)
-			_ = reporter.finish(models.SoftwareTaskStatusFailed, "PHP_SECURITY_UPDATE_REQUIRED", safeMessageForErrorCode("PHP_SECURITY_UPDATE_REQUIRED"))
+			code := classifyExecutionErrorCode(err)
+			_ = reporter.finish(models.SoftwareTaskStatusFailed, code, safeMessageForErrorCode(code))
 			return
 		}
 	}
@@ -2047,6 +2054,12 @@ func safeMessageForErrorCode(code string) string {
 		return "运行组操作锁已被占用，请等待相关任务结束后重试；若持续占用，请核对任务和锁记录，勿直接删除锁"
 	case "RUNTIME_GROUP_LOCK_FAILED":
 		return "无法获取运行组操作锁，组件操作尚未执行；请检查 Panel 服务日志、数据库写入权限和磁盘空间后重试"
+	case "ADMINER_SECURITY_UPDATE_REQUIRED":
+		return "Adminer 安全升级未完成，请选择已发布的 Adminer 6.3.1+，并使用 PHP 5.4+；旧版本存在 SQLite 文件写入及登录页注入风险"
+	case "PHP_FPM_RELOAD_UNSUPPORTED":
+		return "PHP-FPM 不支持平滑重载，请先修复托管服务的重载能力，再安装或配置 Adminer"
+	case "PHP_FPM_RELOAD_FAILED":
+		return "PHP-FPM 平滑重载失败，Adminer 正在恢复原文件和访问策略，请检查服务日志后重试"
 	case "PHP_SECURITY_UPDATE_REQUIRED":
 		return "PHP 安全升级未完成，当前版本可能仍受 GHSA-658j-r8rw-q6mx / CVE-2026-109618 / CVE-2026-109619 影响；请选择已发布的 PHP 8.2.36+、8.3.37+、8.4.28+ 或 8.5.13+，旧分支迁移需显式选择目标版本"
 	case "PHP_SESSION_UPLOAD_PROGRESS_UNSAFE":

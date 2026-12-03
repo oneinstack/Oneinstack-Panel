@@ -767,8 +767,8 @@ func validateAdminerInstallParams(params *input.InstallParams) error {
 	if params == nil || !strings.EqualFold(strings.TrimSpace(params.Key), "adminer") {
 		return nil
 	}
-	if strings.TrimSpace(params.Version) != "6.1.0" {
-		return &InstallParameterError{Field: "software-version", Message: "Adminer 版本必须选择 Center 发布的精确版本 6.1.0"}
+	if err := ValidateInstallationSecurity("adminer", params.Version); err != nil {
+		return err
 	}
 	values := map[string]string{
 		"publicPath":   installParameterValue(params.Parameters, "adminer-public-path", "adminerPublicPath"),

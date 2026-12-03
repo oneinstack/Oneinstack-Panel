@@ -933,6 +933,10 @@ var englishTerms = map[string]string{
 }
 
 var englishErrorTexts = map[string]string{
+	"Adminer 安全升级未完成，请选择已发布的 Adminer 6.3.1+，并使用 PHP 5.4+；旧版本存在 SQLite 文件写入及登录页注入风险": "Adminer security remediation is incomplete. Select a published Adminer 6.3.1+ release with PHP 5.4+; older releases have SQLite file-write and login-page injection risks.",
+	"PHP-FPM 不支持平滑重载，请先修复托管服务的重载能力，再安装或配置 Adminer":                                  "PHP-FPM does not support graceful reload. Repair the managed service reload capability before installing or configuring Adminer.",
+	"PHP-FPM 平滑重载失败，Adminer 正在恢复原文件和访问策略，请检查服务日志后重试":                                "PHP-FPM graceful reload failed. Adminer is restoring the previous files and access policy. Check the service logs before retrying.",
+
 	"path 必须包含目标名称，例如 /tmp/example.txt；不接受单独的 name 字段":                                                                                             "path must include the target name, for example /tmp/example.txt; a separate name field is not accepted",
 	"请仅使用 type=file 或 type=dir 指定创建类型；不接受 isDir 字段":                                                                                                "Use type=file or type=dir to select the object type; isDir is not accepted",
 	"path 指向已有目录；请填写包含新文件名的完整目标路径":                                                                                                                 "path points to an existing directory; provide the complete target path including the new file name",
