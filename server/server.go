@@ -1,12 +1,10 @@
 package server
 
 import (
-	"fmt"
 	"log"
 	"oneinstack/app"
 	bastionservice "oneinstack/internal/services/bastion"
 	"oneinstack/internal/services/software"
-	"oneinstack/internal/services/user"
 )
 
 // 用作启动后端持久化服务&初始化服务
@@ -54,22 +52,17 @@ func initializeBastion() {
 
 // initializeDefaultUser 初始化默认用户
 func initializeDefaultUser() {
-	hasUser, err := user.HasUser()
+	hasUser, err := app.HasUsers()
 	if err != nil {
 		log.Printf("检查用户失败: %v", err)
 		return
 	}
 
 	if !hasUser {
-		username, password, err := user.CreateAdminUser()
-		if err != nil {
+		if _, err := app.InitializeAdminAuto(); err != nil {
 			log.Printf("创建默认admin用户失败: %v", err)
 			return
 		}
-
-		fmt.Printf("\n🎉 首次启动检测到无用户，已自动创建管理员账户：\n")
-		fmt.Printf("📝 用户名: %s\n", username)
-		fmt.Printf("🔐 密码: %s\n", password)
-		fmt.Printf("⚠️ 请妥善保存上述信息！\n\n")
+		log.Print("初始管理员已创建，请在本机执行 one default 获取一次性访问信息")
 	}
 }
