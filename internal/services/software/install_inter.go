@@ -7,10 +7,8 @@ import (
 	"oneinstack/app"
 	"oneinstack/internal/models"
 	"oneinstack/router/input"
-	"oneinstack/utils"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"time"
 
 	"gorm.io/gorm"
@@ -284,30 +282,6 @@ func (ps InstallOP) executeShScript(scriptName string, sync bool, args ...string
 func (ps InstallOP) buildRemoteArgs() ([]string, error) {
 
 	return nil, nil
-}
-
-// checkIfFileExists 检查文件是否存在。
-func checkIfFileExists(filename string) bool {
-	if _, err := os.Stat(filename); os.IsNotExist(err) {
-		return false
-	}
-	return true
-}
-
-// downloadOneInstack 如果 oneinstack.tar.gz 不存在则下载它。
-func downloadshell() error {
-	tarFilePath := filepath.Join(".", "oneinstack.tar.gz")
-	if !checkIfFileExists(tarFilePath) {
-		fmt.Println("oneinstack.tar.gz does not exist. Downloading...")
-		err := utils.DownloadFile("https://mirrors.oneinstack.com/oneinstack.tar.gz", tarFilePath)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("Download completed.\n")
-	} else {
-		fmt.Println("oneinstack.tar.gz already exists, skipping download.")
-	}
-	return utils.DecompressTarGz(tarFilePath, filepath.Join(".", "oneinstack"))
 }
 
 var mysql55 = `
@@ -2077,7 +2051,6 @@ install_openresty
 `
 
 //func runInstall(params *input.InstallationParams) (string, error) {
-//	err := downloadshell()
 //	if err != nil {
 //		return "", err
 //	}

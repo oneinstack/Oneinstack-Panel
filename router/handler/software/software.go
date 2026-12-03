@@ -12,7 +12,6 @@ import (
 	softwareService "oneinstack/internal/services/software"
 	"oneinstack/router/input"
 	"oneinstack/router/middleware"
-	"oneinstack/utils"
 
 	"github.com/gin-gonic/gin"
 )
@@ -304,31 +303,31 @@ func ListSoftwareCategories(c *gin.Context) {
 }
 
 func GetLogContent(c *gin.Context) {
-	param := c.Query("fn")
-	if manager, err := getTaskManager(); err == nil {
-		if task, taskErr := manager.Get(param); taskErr == nil && canAccessTask(c, task) {
-			chunk, logErr := manager.ReadLog(task.ID, 0, 64*1024)
-			if logErr != nil {
-				core.HandleError(c, core.WrapError(logErr, core.ErrInternalError, "读取软件任务日志失败"))
-				return
-			}
-			core.HandleSuccess(c, gin.H{
-				"logs":      chunk.Content,
-				"completed": models.IsSoftwareTaskTerminal(task.Status),
-				"taskId":    task.ID,
-			})
-			return
-		}
+	c.Header("Cache-Control", "no-store")
+	manager, ok := taskManagerForRequest(c)
+	if !ok {
+		return
 	}
-	softName := c.Query("name")
-	install, err := utils.GetLogContent(param, softName)
+	// The compatibility endpoint accepts task IDs only. Never fall back to a
+	// client-selected filename when a lookup or ownership check fails.
+	task, err := manager.Get(strings.TrimSpace(c.Query("fn")))
 	if err != nil {
-		appErr := core.WrapError(err, core.ErrInternalError, "读取软件安装日志失败")
-		core.HandleError(c, appErr)
+		handleTaskLookupError(c, err)
+		return
+	}
+	if !canAccessTask(c, task) {
+		core.HandleError(c, core.NewError(core.ErrForbidden, "无权查看该软件任务"))
+		return
+	}
+	chunk, err := manager.ReadLog(task.ID, 0, 64*1024)
+	if err != nil {
+		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取软件任务日志失败"))
 		return
 	}
 	core.HandleSuccess(c, gin.H{
-		"logs": install,
+		"logs":      chunk.Content,
+		"completed": models.IsSoftwareTaskTerminal(task.Status),
+		"taskId":    task.ID,
 	})
 }
 

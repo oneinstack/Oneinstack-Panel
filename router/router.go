@@ -408,7 +408,7 @@ func SetupRouter() *gin.Engine {
 		softg.POST("/catalog/sync", middleware.RequirePermission(accessservice.PermissionSoftwareWrite), software.SyncSoftwareCatalog)
 		softg.GET("/compat/oneinstack", middleware.RequirePermission(accessservice.PermissionSoftwareRead), software.ScanLegacyEnvironment)
 		softg.POST("/compat/oneinstack/import", middleware.RequirePermission(accessservice.PermissionSoftwareWrite), middleware.RequirePermission(accessservice.PermissionWebsiteWrite), middleware.RequirePermission("database.write"), software.ImportLegacyEnvironment)
-		softg.GET("/getlog", middleware.RequirePermission(accessservice.PermissionSoftwareRead), software.GetLogContent)
+		softg.GET("/getlog", middleware.RequirePermission(accessservice.PermissionSoftwareRead), middleware.RequireAnyPermission(accessservice.PermissionTaskReadSelf, accessservice.PermissionTaskReadAll), software.GetLogContent)
 		softg.POST("/install", middleware.RequirePermission(accessservice.PermissionSoftwareWrite), software.RunInstallation)
 		softg.POST("/install/advice", middleware.RequirePermission(accessservice.PermissionSoftwareWrite), software.InstallAdvice)
 		softg.POST("/install/offline", middleware.RequirePermission(accessservice.PermissionSoftwareWrite), software.RunOfflineInstallation)

@@ -1,28 +1,21 @@
 package utils
 
 import (
-	"archive/tar"
 	"archive/zip"
-	"bufio"
-	"compress/gzip"
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
 	"io"
 	"io/ioutil"
 	"net/http"
-	"oneinstack/router/input"
 	"os"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 )
-
-var logFileSizeCache sync.Map
 
 type DirTreeRequest struct {
 	Path         string // 起始目录
@@ -40,71 +33,6 @@ type FileNode struct {
 	IsDir     bool        `json:"isDir"`
 	Extension string      `json:"extension"`
 	Children  []*FileNode `json:"children,omitempty"`
-}
-
-// DecompressTarGz 跨平台解压 tar.gz 文件
-func DecompressTarGz(src string, dest string) error {
-	// 打开 tar.gz 文件
-	file, err := os.Open(src)
-	if err != nil {
-		return fmt.Errorf("无法打开文件: %v", err)
-	}
-	defer file.Close()
-
-	// 解压 gzip
-	gzipReader, err := gzip.NewReader(file)
-	if err != nil {
-		return fmt.Errorf("无法创建 gzip reader: %v", err)
-	}
-	defer gzipReader.Close()
-
-	// 解压 tar 文件
-	tarReader := tar.NewReader(gzipReader)
-
-	// 逐个解包文件
-	for {
-		header, err := tarReader.Next()
-		if err == io.EOF {
-			break // 文件读取完毕
-		}
-		if err != nil {
-			return fmt.Errorf("解包文件时出错: %v", err)
-		}
-
-		// 构建解压路径
-		targetPath := filepath.Join(dest, header.Name)
-
-		// 如果是 Windows 系统，需要做路径兼容
-		if runtime.GOOS == "windows" {
-			targetPath = filepath.ToSlash(targetPath)
-		}
-
-		// 创建目标文件或目录
-		switch header.Typeflag {
-		case tar.TypeDir:
-			// 创建目录
-			if err := os.MkdirAll(targetPath, os.FileMode(header.Mode)); err != nil {
-				return fmt.Errorf("无法创建目录: %v", err)
-			}
-		case tar.TypeReg:
-			// 创建文件
-			outFile, err := os.Create(targetPath)
-			if err != nil {
-				return fmt.Errorf("无法创建文件: %v", err)
-			}
-			defer outFile.Close()
-
-			// 将文件内容写入目标文件
-			_, err = io.Copy(outFile, tarReader)
-			if err != nil {
-				return fmt.Errorf("写入文件时出错: %v", err)
-			}
-		default:
-			return fmt.Errorf("不支持的文件类型: %v", header.Typeflag)
-		}
-	}
-
-	return nil
 }
 
 // DownloadFile 下载文件到指定路径
@@ -152,86 +80,6 @@ func SetExecPermissions(dir string) error {
 		}
 		return nil
 	})
-}
-
-//func GetLogContent(logFilePath string) (string, error) {
-//	file, err := os.Open("/data/wwwlogs/install/" + logFilePath)
-//	if err != nil {
-//		return "", fmt.Errorf("无法打开日志文件: %v", err)
-//	}
-//	defer file.Close()
-//
-//	var content []byte
-//	scanner := bufio.NewScanner(file)
-//	for scanner.Scan() {
-//		content = append(content, scanner.Bytes()...)
-//		content = append(content, '\n')
-//	}
-//
-//	if err := scanner.Err(); err != nil {
-//		return "", err
-//	}
-//
-//	return string(content), nil
-//}
-
-func GetLogContent(logFilePath string, softName string) (input.LogResult, error) {
-	fullPath := "/data/wwwlogs/install/" + logFilePath
-
-	fileInfo, err := os.Stat(fullPath)
-	if err != nil {
-		return input.LogResult{}, fmt.Errorf("无法获取日志文件信息: %v", err)
-	}
-	currentSize := fileInfo.Size()
-
-	// 获取上次记录的大小
-	lastSizeAny, _ := logFileSizeCache.Load(fullPath)
-	lastSize, _ := lastSizeAny.(int64)
-
-	completed := lastSize == currentSize
-
-	// 更新缓存
-	logFileSizeCache.Store(fullPath, currentSize)
-
-	// 读取内容
-	file, err := os.Open(fullPath)
-	if err != nil {
-		return input.LogResult{}, fmt.Errorf("无法打开日志文件: %v", err)
-	}
-	defer file.Close()
-
-	var content []byte
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		content = append(content, scanner.Bytes()...)
-		content = append(content, '\n')
-	}
-	if err := scanner.Err(); err != nil {
-		return input.LogResult{}, err
-	}
-
-	// 检查/usr/local/one/logs/softName-end.log文件是否存在
-	if completed {
-		endFilePath := filepath.Join("/usr/local/one/logs", softName+"-end.log")
-		// 如果文件存在 并且completed为true 则返回 completed为true 如果不存在则返回completed为false
-		_, err = os.Stat(endFilePath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				completed = false
-			}
-		} else {
-			completed = true
-		}
-		return input.LogResult{
-			Content:   string(content),
-			Completed: completed,
-		}, nil
-	}
-	return input.LogResult{
-		Content:   string(content),
-		Completed: false,
-	}, nil
-
 }
 
 func FormatBytes(bytes int64) string {
@@ -331,67 +179,6 @@ func zipFile(src, path string, fileInfo os.FileInfo, w *zip.Writer, addme bool) 
 			return err
 		}
 	}
-	return nil
-}
-
-func UnZip(zipPath string, targePath ...string) error {
-	reader, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return err
-	}
-	defer reader.Close()
-
-	dst := "./"
-	if len(targePath) > 0 && targePath[0] != "" {
-		dst = targePath[0]
-	}
-
-	dst, err = filepath.Abs(dst)
-	if err != nil {
-		return err
-	}
-
-	fileInfo, err := os.Stat(dst)
-	if err != nil {
-		return err
-	}
-
-	if !fileInfo.IsDir() {
-		return fmt.Errorf("%v is not dir", dst)
-	}
-
-	files := reader.File
-
-	for _, file := range files {
-		path := filepath.Join(dst, file.Name)
-
-		if file.FileInfo().IsDir() {
-			continue
-		}
-
-		err = os.MkdirAll(filepath.Dir(path), 0755)
-		if err != nil {
-			return err
-		}
-
-		open, err := file.Open()
-		if err != nil {
-			return err
-		}
-
-		openFile, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_TRUNC, file.Mode())
-		if err != nil {
-			return err
-		}
-
-		_, err = io.Copy(openFile, open)
-		if err != nil {
-			return err
-		}
-		open.Close()
-		openFile.Close()
-	}
-
 	return nil
 }
 
