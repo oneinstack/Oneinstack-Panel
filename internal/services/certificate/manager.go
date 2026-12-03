@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"oneinstack/internal/models"
 
@@ -1080,19 +1081,19 @@ func acmeProblemType(err error) string {
 	}
 	var apiErr *acme.Error
 	if errors.As(err, &apiErr) {
-		problemType := strings.ToLower(strings.TrimSpace(apiErr.ProblemType))
-		if marker := strings.LastIndex(problemType, ":"); marker >= 0 {
-			return problemType[marker+1:]
+		return safeACMEProblemType(apiErr.ProblemType)
+	}
+	var authorizationErr *acme.AuthorizationError
+	if errors.As(err, &authorizationErr) {
+		for _, challengeErr := range authorizationErr.Errors {
+			if problem := acmeProblemType(challengeErr); problem != "" {
+				return problem
+			}
 		}
-		return problemType
 	}
 	var orderErr *acme.OrderError
 	if errors.As(err, &orderErr) && orderErr.Problem != nil {
-		problemType := strings.ToLower(strings.TrimSpace(orderErr.Problem.ProblemType))
-		if marker := strings.LastIndex(problemType, ":"); marker >= 0 {
-			return problemType[marker+1:]
-		}
-		return problemType
+		return safeACMEProblemType(orderErr.Problem.ProblemType)
 	}
 	return ""
 }
@@ -1198,6 +1199,18 @@ func (manager *Manager) failTask(task *models.CertificateTask, code string, err 
 	} else if task.Operation == models.CertificateTaskOperationSelfSigned {
 		message = SafeCertificateErrorDetail(err)
 	}
+	if status == models.CertificateTaskStatusFailed &&
+		(strings.HasPrefix(code, "ACME_") || strings.HasPrefix(code, "DNS_") ||
+			strings.HasPrefix(code, "HTTP01_") || code == "CHALLENGE_CONFIG_FAILED") {
+		summary := acmeFailureSummary(task.ChallengeType, err)
+		detail := sanitizeACMEDiagnostic(err.Error())
+		// Keep the safe stage/problem summary separate: Center can suppress a
+		// detail line containing sensitive field names without losing the stage.
+		manager.appendLog(task.ID, summary)
+		manager.appendLog(task.ID, "ACME failure detail: "+detail)
+		message += " 详情：" + summary + ": " + detail
+	}
+	message = truncate(message, 1024)
 	manager.appendLog(task.ID, fmt.Sprintf("任务失败[%s]：%s", code, message))
 	_ = manager.finish(task.ID, status, code, message)
 	if task.CertificateID != "" {
@@ -1348,6 +1361,10 @@ func SafeCertificateErrorDetail(err error) string {
 	case acmeProblemType(err) == "accountdoesnotexist":
 		return "ACME 账户不存在或账户密钥已变化，请检查 ACME 账户配置后重试。"
 	case acmeProblemType(err) == "unauthorized":
+		var authorizationErr *acme.AuthorizationError
+		if errors.As(err, &authorizationErr) {
+			return "CA 未通过域名验证，请检查验证记录及 CA 返回的具体原因后重试。"
+		}
 		return "ACME 账户未获授权，请检查账户状态和 CA 服务要求后重试。"
 	case acmeProblemType(err) == "rejectedidentifier":
 		return "CA 拒绝了该域名，请检查域名格式、CAA 记录和 CA 对该域名的签发限制。"
@@ -1842,8 +1859,14 @@ func certificateStatus(notAfter, now time.Time, renewBeforeDays int) string {
 
 func truncate(value string, maximum int) string {
 	value = strings.TrimSpace(value)
+	if maximum <= 0 {
+		return ""
+	}
 	if len(value) <= maximum {
 		return value
+	}
+	for maximum > 0 && !utf8.RuneStart(value[maximum]) {
+		maximum--
 	}
 	return value[:maximum]
 }

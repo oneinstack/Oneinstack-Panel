@@ -11,6 +11,7 @@ import (
 	"oneinstack/utils"
 
 	"github.com/go-acme/lego/v4/challenge"
+	"github.com/go-acme/lego/v4/challenge/dns01"
 	"github.com/go-acme/lego/v4/providers/dns/alidns"
 	"github.com/go-acme/lego/v4/providers/dns/cloudflare"
 	"github.com/go-acme/lego/v4/providers/dns/tencentcloud"
@@ -54,9 +55,9 @@ func loadDNSChallengeProvider(db *gorm.DB, accountID string) (DNSChallengeProvid
 
 	provider, err := newDNSChallengeProvider(account.Provider, one, two)
 	if err != nil {
-		return nil, &account, err
+		return nil, &account, redactACMEError(err, one, two)
 	}
-	return provider, &account, nil
+	return &redactingDNSProvider{DNSChallengeProvider: provider, secrets: []string{one, two}}, &account, nil
 }
 
 func newDNSChallengeProvider(provider, credentialOne, credentialTwo string) (DNSChallengeProvider, error) {
@@ -122,4 +123,22 @@ func newDNSChallengeProvider(provider, credentialOne, credentialTwo string) (DNS
 	default:
 		return nil, fmt.Errorf("unsupported DNS provider %q", provider)
 	}
+}
+
+// Provider diagnostics can contain signed URLs or echoed credentials.
+type redactingDNSProvider struct {
+	DNSChallengeProvider
+	secrets []string
+}
+
+func (provider *redactingDNSProvider) Present(domain, token, keyAuthorization string) error {
+	_, txtValue := dns01.GetRecord(domain, keyAuthorization)
+	return redactACMEError(provider.DNSChallengeProvider.Present(domain, token, keyAuthorization),
+		append(append([]string{}, provider.secrets...), token, keyAuthorization, txtValue)...)
+}
+
+func (provider *redactingDNSProvider) CleanUp(domain, token, keyAuthorization string) error {
+	_, txtValue := dns01.GetRecord(domain, keyAuthorization)
+	return redactACMEError(provider.DNSChallengeProvider.CleanUp(domain, token, keyAuthorization),
+		append(append([]string{}, provider.secrets...), token, keyAuthorization, txtValue)...)
 }
