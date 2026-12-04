@@ -80,7 +80,16 @@ func AddFirewallRule(c *gin.Context) {
 	if !completeFirewallSnapshot(c, service, snapshot, "防火墙规则已新增") {
 		return
 	}
-	core.HandleSuccess(c, param)
+	if param.State == 0 {
+		response := core.SuccessResponseForContext(c, param)
+		response.Message = "规则已保存但尚未启用，当前不会拦截流量"
+		if strings.HasPrefix(c.GetString("locale"), "en") {
+			response.Message = "Rule saved but disabled; it is not blocking traffic."
+		}
+		c.JSON(http.StatusOK, response)
+	} else {
+		core.HandleSuccess(c, param)
+	}
 }
 
 func UpdateFirewallRule(c *gin.Context) {
@@ -139,13 +148,19 @@ func SetFirewallRuleState(c *gin.Context) {
 		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "防火墙规则状态参数格式不正确"))
 		return
 	}
+	enabled, stateErr := input.ResolveFirewallState(param.Enabled, param.State)
+	if stateErr != nil {
+		core.HandleError(c, core.WrapError(stateErr, core.ErrBadRequest, stateErr.Error()))
+		return
+	}
+
 	service := safeservice.NewDefaultService()
 	snapshot, err := beginFirewallSnapshot(c, service, "update")
 	if err != nil {
 		handleServiceError(c, err)
 		return
 	}
-	if err := service.SetRuleState(c.Request.Context(), param.ID, param.Enabled); err != nil {
+	if err := service.SetRuleState(c.Request.Context(), param.ID, enabled); err != nil {
 		_ = configsnapshot.Default().Mark(snapshot.ID, "failed", err.Error())
 		configsnapshotHandler.RecordAudit(c, snapshot, "failed", err.Error())
 		handleServiceError(c, err)
@@ -298,7 +313,13 @@ func SetPortForwardState(c *gin.Context) {
 		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "端口转发状态参数格式不正确"))
 		return
 	}
-	if err := safeservice.NewDefaultService().SetPortForwardState(c.Request.Context(), param.ID, param.Enabled); err != nil {
+	enabled, stateErr := input.ResolveFirewallState(param.Enabled, param.State)
+	if stateErr != nil {
+		core.HandleError(c, core.WrapError(stateErr, core.ErrBadRequest, stateErr.Error()))
+		return
+	}
+
+	if err := safeservice.NewDefaultService().SetPortForwardState(c.Request.Context(), param.ID, enabled); err != nil {
 		handleServiceError(c, err)
 		return
 	}

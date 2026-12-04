@@ -308,6 +308,10 @@ func (m *Manager) CreateFile(virtualPath string, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	if err := file.Chmod(perm.Perm()); err != nil {
+		file.Close()
+		return err
+	}
 	return file.Close()
 }
 

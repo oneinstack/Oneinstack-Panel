@@ -1,5 +1,7 @@
 package input
 
+import "errors"
+
 type IptablesRuleParam struct {
 	Q         string `json:"q"`
 	ID        int64  `json:"id"`
@@ -20,7 +22,8 @@ type FirewallPingParam struct {
 
 type FirewallRuleStateParam struct {
 	ID      int64 `json:"id" binding:"required"`
-	Enabled bool  `json:"enabled"`
+	Enabled *bool `json:"enabled"`
+	State   *int  `json:"state"`
 }
 
 type FirewallRuleBatchParam struct {
@@ -53,7 +56,8 @@ type FirewallPortForwardParam struct {
 
 type FirewallPortForwardStateParam struct {
 	ID      int64 `json:"id" binding:"required"`
-	Enabled bool  `json:"enabled"`
+	Enabled *bool `json:"enabled"`
+	State   *int  `json:"state"`
 }
 
 type FirewallAutoBlockParam struct {
@@ -61,4 +65,22 @@ type FirewallAutoBlockParam struct {
 	Threshold     int  `json:"threshold"`
 	WindowMinutes int  `json:"windowMinutes"`
 	BanMinutes    int  `json:"banMinutes"`
+}
+
+// ResolveFirewallState requires an explicit intent. Missing booleans must never
+// silently disable a rule; accept the legacy 0/1 state representation as well.
+func ResolveFirewallState(enabled *bool, state *int) (bool, error) {
+	if state != nil && *state != 0 && *state != 1 {
+		return false, errors.New("state 只能是 0 或 1")
+	}
+	if enabled == nil && state == nil {
+		return false, errors.New("请提供 enabled（true/false）或 state（0/1）")
+	}
+	if enabled != nil {
+		if state != nil && *enabled != (*state == 1) {
+			return false, errors.New("enabled 与 state 不一致")
+		}
+		return *enabled, nil
+	}
+	return *state == 1, nil
 }

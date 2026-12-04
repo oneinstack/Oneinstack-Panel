@@ -536,6 +536,16 @@ func (m *Manager) mkdirAllRelative(relative string, perm os.FileMode) error {
 			if !info.IsDir() {
 				return fmt.Errorf("%w: %s is not a directory", ErrInvalidPath, current)
 			}
+		} else {
+			directory, err := m.root.OpenFile(current, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+			if err != nil {
+				return err
+			}
+			err = directory.Chmod(perm.Perm())
+			directory.Close()
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil

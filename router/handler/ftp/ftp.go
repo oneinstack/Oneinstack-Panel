@@ -539,32 +539,47 @@ func EmptyTrash(c *gin.Context) {
 
 func ModifyFileOrDirAttributes(c *gin.Context) {
 	var input struct {
-		Path      string `json:"path" binding:"required"`
-		Perm      string `json:"perm" binding:"required"`
-		User      string `json:"user" binding:"required"`
-		Group     string `json:"group" binding:"required"`
-		Recursive bool   `json:"recursive"`
+		Path        string  `json:"path" binding:"required"`
+		Perm        *string `json:"perm"`
+		User        *string `json:"user"`
+		Group       *string `json:"group"`
+		Recursive   bool    `json:"recursive"`
+		Mode        any     `json:"mode"`
+		Permissions any     `json:"permissions"`
+		Owner       any     `json:"owner"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
-		handleBadRequest(c, err, "文件属性修改参数格式不正确")
+		handleBadRequest(c, err, "文件属性修改参数格式不正确：使用 path、perm（八进制字符串）、user、group")
 		return
 	}
 	startFileOperation(c, "file.attributes", input.Path)
-
-	permission, err := strconv.ParseUint(input.Perm, 8, 32)
-	if err != nil || permission > 0777 {
-		handleFileError(c, fmt.Errorf("%w: permission must be between 0000 and 0777", filemanager.ErrInvalidPath), "权限格式无效")
+	if input.Mode != nil || input.Permissions != nil || input.Owner != nil || (input.Perm == nil && input.User == nil && input.Group == nil) {
+		handleFileError(c, fmt.Errorf("%w: use perm, user or group", filemanager.ErrInvalidPath), "请至少填写 perm（例如 0644）、user 或 group；不接受 mode、permissions、owner")
 		return
 	}
-	uid, err := lookupUserID(input.User)
-	if err != nil {
-		handleFileError(c, fmt.Errorf("%w: unknown user", filemanager.ErrInvalidName), "用户无效")
-		return
+	var permission uint64
+	var err error
+	if input.Perm != nil {
+		permission, err = strconv.ParseUint(*input.Perm, 8, 32)
+		if err != nil || permission > 0777 {
+			handleFileError(c, fmt.Errorf("%w: permission must be between 0000 and 0777", filemanager.ErrInvalidPath), "perm 必须是 0000 到 0777 的八进制字符串")
+			return
+		}
 	}
-	gid, err := lookupGroupID(input.Group)
-	if err != nil {
-		handleFileError(c, fmt.Errorf("%w: unknown group", filemanager.ErrInvalidName), "用户组无效")
-		return
+	uid, gid := -1, -1
+	if input.User != nil {
+		uid, err = lookupUserID(*input.User)
+		if err != nil {
+			handleFileError(c, fmt.Errorf("%w: unknown user", filemanager.ErrInvalidName), "用户无效")
+			return
+		}
+	}
+	if input.Group != nil {
+		gid, err = lookupGroupID(*input.Group)
+		if err != nil {
+			handleFileError(c, fmt.Errorf("%w: unknown group", filemanager.ErrInvalidName), "用户组无效")
+			return
+		}
 	}
 
 	manager, ok := managerForRequest(c)
@@ -605,10 +620,15 @@ func ModifyFileOrDirAttributes(c *gin.Context) {
 			return err
 		}
 		defer file.Close()
-		if err := file.Chmod(os.FileMode(permission)); err != nil {
-			return err
+		if uid != -1 || gid != -1 {
+			if err := file.Chown(uid, gid); err != nil {
+				return err
+			}
 		}
-		return file.Chown(uid, gid)
+		if input.Perm != nil {
+			return file.Chmod(os.FileMode(permission))
+		}
+		return nil
 	}
 
 	if input.Recursive {
