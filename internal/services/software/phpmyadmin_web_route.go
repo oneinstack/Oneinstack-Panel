@@ -6,10 +6,49 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"oneinstack/internal/services/script"
 )
+
+// PhpMyAdminHTTPPort follows the active Nginx-family default site, whose
+// listener can differ from the managed websites' ports. Other engines retain
+// their existing entry semantics; this lookup performs no configuration writes.
+func PhpMyAdminHTTPPort(ctx context.Context) (int, error) {
+	owners := ActiveRuntimeGroupOwners(ctx, webServerRuntimeGroup, "")
+	if len(owners) != 1 {
+		return 0, errors.New("phpMyAdmin requires one active Web server")
+	}
+	if !strings.HasPrefix(owners[0].ServiceName, "oneinstack-") {
+		return 80, nil
+	}
+	component := RuntimeGroupOwnerComponent(ctx, owners[0])
+	switch component {
+	case "nginx", "openresty", "tengine":
+		configuration, err := NewInstaller().InspectServiceConfiguration(ctx, component, "")
+		if err != nil {
+			return 0, err
+		}
+		value := ""
+		for _, key := range []string{component + "Port", "nginxPort"} {
+			if configuration.Values[key] != "" {
+				value = configuration.Values[key]
+				break
+			}
+		}
+		if value == "" && configuration.Runtime != nil {
+			value = configuration.Runtime.Port
+		}
+		port, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || port < 1 || port > 65535 {
+			return 0, errors.New("phpMyAdmin default site has no valid HTTP listener")
+		}
+		return port, nil
+	default:
+		return 80, nil
+	}
+}
 
 var (
 	phpMyAdminNginxRoot            = regexp.MustCompile(`(?m)^[[:space:]]*root[[:space:]]+([^;[:space:]]+);`)

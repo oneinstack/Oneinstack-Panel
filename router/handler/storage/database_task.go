@@ -69,7 +69,7 @@ func RestoreDatabaseBackup(c *gin.Context) {
 		handleDatabaseTaskError(c, err, "数据库不存在")
 		return
 	}
-	if strings.TrimSpace(req.ConfirmName) != library.Name {
+	if req.ConfirmName != library.Name {
 		core.HandleError(c, core.NewError(core.ErrBadRequest, "数据库确认名称不匹配"))
 		return
 	}
@@ -278,7 +278,7 @@ func DeleteDatabaseBackup(c *gin.Context) {
 		handleDatabaseTaskError(c, err, "数据库备份不存在")
 		return
 	}
-	if strings.TrimSpace(req.ConfirmName) != backup.DatabaseName {
+	if req.ConfirmName != backup.DatabaseName {
 		core.HandleError(c, core.NewError(core.ErrBadRequest, "数据库确认名称不匹配"))
 		return
 	}

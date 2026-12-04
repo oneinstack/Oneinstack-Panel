@@ -22,6 +22,7 @@ import (
 
 var (
 	ErrDatabaseAlreadyExists        = errors.New("database already exists")
+	ErrDatabaseGrantNameTooLong     = errors.New("database name is too long for a literal privilege grant")
 	ErrDatabaseUserAlreadyExists    = errors.New("database user already exists")
 	ErrSystemDatabase               = errors.New("system database is reserved")
 	ErrConnectionNotFound           = errors.New("database connection not found")
@@ -247,7 +248,10 @@ func AddLibs(param *input.LibParam) (*output.DatabaseCredential, error) {
 	if s.Type != "mysql" {
 		return nil, fmt.Errorf("creating logical databases is supported only for MySQL connections")
 	}
-	param.Root = param.Name
+	if err := input.ValidateMySQLDatabaseName(param.Name); err != nil {
+		return nil, err
+	}
+	param.Root = input.ManagedDatabaseUsername(param.Name)
 	if strings.TrimSpace(param.Password) == "" {
 		param.Password, err = utils.GenerateSecurePassword(24)
 		if err != nil {
@@ -511,7 +515,7 @@ func DeleteLibrary(param *input.DeleteLibraryParam) error {
 	if err := app.DB().First(&library, param.ID).Error; err != nil {
 		return err
 	}
-	if strings.TrimSpace(param.ConfirmName) != library.Name {
+	if param.ConfirmName != library.Name {
 		return fmt.Errorf("database confirmation name does not match")
 	}
 	if isSystemDatabase(library.Name) {

@@ -618,6 +618,15 @@ var softwareOperationNames = map[string]string{
 }
 
 var englishBusinessTexts = map[string]string{
+	"当前数据库服务器的安全授权规则要求转义后的库名不超过 64 字符，请缩短库名或减少下划线和百分号": "This database server requires safely escaped grant names to fit within 64 characters. Shorten the database name or use fewer underscores and percent signs.",
+	"数据库名称必须包含 1 到 64 个字符":                         "Database names must contain 1 to 64 characters.",
+	"数据库名称不能以空格结尾":                                 "Database names cannot end with a space.",
+	"数据库名称不能包含点号、路径分隔符、控制字符或 emoji 等补充 Unicode 字符": "Database names cannot contain dots, path separators, control characters or supplementary Unicode such as emoji.",
+	"数据库服务器拒绝该库名，请检查当前版本的名称字符限制和编码后的文件名长度":         "The database server rejected this name. Check the server version's character restrictions and the encoded filesystem name length.",
+	"网站整站备份": "Website full-site backup",
+	"网站 ID":  "Website ID",
+	"通过网站任务引擎备份文件和配置；使用面板受管备份目录及全局保留天数，不填写 Shell 或密码。": "Back up files and configuration through the website task engine, using the managed backup directory and global retention policy. No Shell command or password is needed.",
+	"选择需要备份的网站，不包含关联数据库；数据库请另外配置数据库备份模板。":              "Choose a website. Linked databases are excluded; schedule the database backup template separately.",
 	"MySQL 数据库备份": "MySQL database backup",
 	"通过数据库任务引擎备份指定数据库，凭据加密保存，不填写 Shell 或密码。": "Back up a database through the database task engine using encrypted credentials, without Shell commands or passwords.",
 	"数据库 ID": "Database ID",

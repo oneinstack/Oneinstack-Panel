@@ -2,15 +2,18 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"math"
 	"net"
 	"oneinstack/app"
 	"oneinstack/internal/models"
+	"oneinstack/router/input"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	gormmysql "gorm.io/driver/mysql"
@@ -161,8 +164,8 @@ func (s *MysqlOP) Sync() error {
 			FROM 
 				mysql.db
 			WHERE 
-				DB = ?
-		`, dbInfo.DbName).Scan(&userPrivileges).Error
+				DB IN (?, ?)
+		`, dbInfo.DbName, escapeMySQLGrantPattern(dbInfo.DbName)).Scan(&userPrivileges).Error
 		if err != nil {
 			return err
 		}
@@ -270,7 +273,7 @@ func ConvertBytes(bytes float64) string {
 func (s *MysqlOP) CreateLibrary(lb *models.Library) error {
 	lib := s.Lib
 	s.Lib = ""
-	if err := validateMySQLIdentifier(lib, 64); err != nil {
+	if err := input.ValidateMySQLDatabaseName(lib); err != nil {
 		return err
 	}
 	if err := validateMySQLIdentifier(lb.User, 32); err != nil {
@@ -312,6 +315,20 @@ func (s *MysqlOP) CreateLibrary(lb *models.Library) error {
 	if err != nil {
 		return err
 	}
+	grantName := lib
+	if strings.ContainsAny(lib, "_%") {
+		var variable, partialRevokes string
+		err := sqlDB.QueryRow("SHOW GLOBAL VARIABLES LIKE 'partial_revokes'").Scan(&variable, &partialRevokes)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if !strings.EqualFold(partialRevokes, "ON") && partialRevokes != "1" {
+			grantName = escapeMySQLGrantPattern(lib)
+			if utf8.RuneCountInString(grantName) > 64 {
+				return ErrDatabaseGrantNameTooLong
+			}
+		}
+	}
 	quotedDatabase := quoteMySQLIdentifier(lib)
 	_, err = sqlDB.Exec(
 		"CREATE DATABASE " + quotedDatabase +
@@ -345,7 +362,7 @@ func (s *MysqlOP) CreateLibrary(lb *models.Library) error {
 	createdUser = true
 
 	_, err = sqlDB.Exec(
-		"GRANT ALL PRIVILEGES ON "+quotedDatabase+".* TO ?@?",
+		"GRANT ALL PRIVILEGES ON "+quoteMySQLIdentifier(grantName)+".* TO ?@?",
 		lb.User,
 		managedMySQLAccountHost,
 	)
@@ -374,7 +391,7 @@ func (s *MysqlOP) CreateLibrary(lb *models.Library) error {
 }
 
 func (s *MysqlOP) DeleteLibrary(lb *models.Library) error {
-	if err := validateMySQLIdentifier(lb.Name, 64); err != nil {
+	if err := input.ValidateMySQLDatabaseName(lb.Name); err != nil {
 		return err
 	}
 	if lb.User != "" {
@@ -451,6 +468,10 @@ func validateMySQLIdentifier(value string, maxLength int) error {
 		return fmt.Errorf("identifier must start with a letter and contain only letters, numbers, or underscores")
 	}
 	return nil
+}
+
+func escapeMySQLGrantPattern(name string) string {
+	return strings.NewReplacer("_", "\\_", "%", "\\%").Replace(name)
 }
 
 func quoteMySQLIdentifier(value string) string {

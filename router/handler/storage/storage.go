@@ -9,6 +9,7 @@ import (
 	"oneinstack/app"
 	"oneinstack/core"
 	"oneinstack/internal/models"
+	softwareService "oneinstack/internal/services/software"
 	"oneinstack/internal/services/storage"
 	userservice "oneinstack/internal/services/user"
 	"oneinstack/router/input"
@@ -192,6 +193,11 @@ func TestStorageConnection(c *gin.Context) {
 func handleStorageOperationError(c *gin.Context, err error, code core.ErrorCode, message string) {
 	var mysqlErr *mysqlDriver.MySQLError
 	if errors.As(err, &mysqlErr) {
+		if mysqlErr.Number == 1102 || mysqlErr.Number == 1059 ||
+			(mysqlErr.Number == 13 && strings.Contains(strings.ToLower(mysqlErr.Message), "file name too long")) {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "数据库服务器拒绝该库名，请检查当前版本的名称字符限制和编码后的文件名长度", "name"))
+			return
+		}
 		switch mysqlErr.Number {
 		case 1007:
 			err = storage.ErrDatabaseAlreadyExists
@@ -202,6 +208,9 @@ func handleStorageOperationError(c *gin.Context, err error, code core.ErrorCode,
 	switch {
 	case errors.Is(err, storage.ErrConnectionNotFound):
 		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "数据库连接不存在，请刷新连接列表或添加并测试本机连接", "id"))
+		return
+	case errors.Is(err, storage.ErrDatabaseGrantNameTooLong):
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "当前数据库服务器的安全授权规则要求转义后的库名不超过 64 字符，请缩短库名或减少下划线和百分号", "name"))
 		return
 	case errors.Is(err, storage.ErrDatabaseAlreadyExists):
 		core.HandleError(c, core.NewFieldError(core.ErrConflict, "数据库名称已存在，请使用其他名称或同步已有数据库", "name"))
@@ -467,7 +476,16 @@ func ExecuteDeleteConnectionApproval(payload DeleteConnectionApprovalPayload) er
 func PhpMyAdminEntry(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/phpMyAdmin/index.php", nil)
+	port, err := softwareService.PhpMyAdminHTTPPort(ctx)
+	if err != nil {
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrServiceUnavailable, "phpMyAdmin 入口检查失败", "无法确定默认站点监听端口，请检查 Web 服务运行状态和组件配置。"))
+		return
+	}
+	scheme := "http"
+	if port == 443 {
+		scheme = "https"
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port))+"/phpMyAdmin/index.php", nil)
 	if err != nil {
 		core.HandleError(c, core.NewError(core.ErrServiceUnavailable, "phpMyAdmin 入口检查失败"))
 		return
@@ -486,5 +504,5 @@ func PhpMyAdminEntry(c *gin.Context) {
 		core.HandleError(c, core.NewErrorWithDetail(core.ErrServiceUnavailable, "phpMyAdmin Web 入口不可用", "请在软件商店修复 phpMyAdmin，并检查默认站点、PHP-FPM 和 Web 服务配置；安装记录或目录存在不代表入口可访问。"))
 		return
 	}
-	core.HandleSuccess(c, gin.H{"path": "/phpMyAdmin/index.php", "port": 80, "scheme": "http"})
+	core.HandleSuccess(c, gin.H{"path": "/phpMyAdmin/index.php", "port": port, "scheme": scheme})
 }

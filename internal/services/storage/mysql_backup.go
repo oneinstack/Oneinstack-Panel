@@ -18,6 +18,7 @@ import (
 	"oneinstack/app"
 	"oneinstack/internal/models"
 	"oneinstack/internal/services/databasetask"
+	"oneinstack/router/input"
 
 	"github.com/shirou/gopsutil/v4/disk"
 )
@@ -97,6 +98,7 @@ func (o *MySQLDatabaseOperator) Backup(
 		"--add-drop-database",
 		"--set-gtid-purged=OFF",
 		"--databases",
+		"--",
 		library.Name,
 	)
 	var stderr bytes.Buffer
@@ -214,7 +216,7 @@ func loadMySQLLibrary(libraryID int64) (*models.Library, *models.Storage, error)
 	if library.Type != "mysql" {
 		return nil, nil, errors.New("database backup and restore currently support MySQL only")
 	}
-	if err := validateMySQLIdentifier(library.Name, 64); err != nil {
+	if err := input.ValidateMySQLDatabaseName(library.Name); err != nil {
 		return nil, nil, err
 	}
 	connection, err := loadStorage(library.PID)

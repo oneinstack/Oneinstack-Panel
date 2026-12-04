@@ -1,12 +1,15 @@
 package input
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type QueryParam struct {
@@ -201,24 +204,18 @@ type DeleteDatabaseBackupParam struct {
 	ConfirmName string `json:"confirmName" binding:"required"`
 }
 
-var databaseIdentifierPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 var databaseUserPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,31}$`)
 
 func (p *LibParam) Validate() error {
-	p.Name = strings.TrimSpace(p.Name)
-	// A managed database always receives a dedicated account with the same
-	// identifier. This keeps ownership obvious and prevents accidental reuse
-	// of a privileged or unrelated account.
-	p.Root = p.Name
+	// A schema name and an account name have different server limits.
+	// Keep legacy short ASCII accounts; derive a dedicated safe account otherwise.
+	p.Root = ManagedDatabaseUsername(p.Name)
 	p.Encoding = strings.ToLower(strings.TrimSpace(p.Encoding))
 	if p.ID <= 0 {
 		return fmt.Errorf("database connection is required")
 	}
-	if !databaseIdentifierPattern.MatchString(p.Name) {
-		return fmt.Errorf("数据库名称必须以字母开头，仅允许字母、数字和下划线，不能包含连字符，最长 64 个字符")
-	}
-	if !databaseUserPattern.MatchString(p.Root) {
-		return fmt.Errorf("数据库名称用于创建同名专用用户，最长 32 个字符")
+	if err := ValidateMySQLDatabaseName(p.Name); err != nil {
+		return err
 	}
 	if strings.TrimSpace(p.Password) != "" {
 		if err := validateDatabaseUserPassword(p.Password); err != nil {
@@ -234,6 +231,32 @@ func (p *LibParam) Validate() error {
 		p.Encoding = "utf8mb4"
 	}
 	return nil
+}
+
+// ValidateMySQLDatabaseName is shared by create, delete, backup and restore.
+// Quoted schema identifiers allow BMP Unicode; filesystem separators and dots
+// are disallowed by MySQL, and supplementary Unicode is not representable.
+func ValidateMySQLDatabaseName(name string) error {
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) < 1 || utf8.RuneCountInString(name) > 64 {
+		return fmt.Errorf("数据库名称必须包含 1 到 64 个字符")
+	}
+	if strings.HasSuffix(name, " ") {
+		return fmt.Errorf("数据库名称不能以空格结尾")
+	}
+	for _, ch := range name {
+		if ch > 0xffff || unicode.IsControl(ch) || strings.ContainsRune("./\\", ch) {
+			return fmt.Errorf("数据库名称不能包含点号、路径分隔符、控制字符或 emoji 等补充 Unicode 字符")
+		}
+	}
+	return nil
+}
+
+func ManagedDatabaseUsername(name string) string {
+	if databaseUserPattern.MatchString(name) {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return fmt.Sprintf("db%x", sum[:7])
 }
 
 func ValidateDatabaseUserPassword(password string) error {
