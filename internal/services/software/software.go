@@ -766,6 +766,7 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		normalizeNodeJSVersionPresentation(&groupedResults[i])
 		normalizeRedisVersionPresentation(&groupedResults[i])
 		normalizeSoftwareUpgrade(&groupedResults[i])
+		normalizeMinIOVersionPresentation(&groupedResults[i])
 		defaultVersion := strings.TrimSpace(groupedResults[i].RecommendedVersion)
 		if defaultVersion == "" && groupedResults[i].Installed {
 			defaultVersion = strings.TrimSpace(groupedResults[i].InstallVersion)
