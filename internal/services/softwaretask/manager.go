@@ -19,6 +19,7 @@ import (
 	"oneinstack/internal/services/componentstate"
 	"oneinstack/internal/services/legacyoneinstack"
 	safeservice "oneinstack/internal/services/safe"
+	"oneinstack/internal/services/script"
 	"oneinstack/internal/services/scriptregistry"
 	softwareService "oneinstack/internal/services/software"
 	"oneinstack/utils"
@@ -1111,6 +1112,22 @@ func (m *Manager) run(item queuedTask) {
 		m.finishCanceledBeforeExecution(&task)
 		return
 	}
+	// Keep Panel replacement out of the entire task, including ownership/state
+	// persistence after script verification and the final task transaction.
+	lease, err := script.AcquireComponentLifecycleLease()
+	if err != nil {
+		reporter := newReporter(m, task.ID)
+		code := classifyExecutionErrorCode(err)
+		message := safeErrorMessage(err)
+		if code == "" {
+			fmt.Printf("Acquire component lifecycle lease for software task %s failed: %v\n", task.ID, err)
+			code = "TASK_LOCK_FAILED"
+			message = "无法获取组件操作保护锁，尚未执行任何系统变更；请检查 Panel 运行目录权限和磁盘空间后重试"
+		}
+		_ = reporter.finish(models.SoftwareTaskStatusFailed, code, message)
+		return
+	}
+	defer lease.Close()
 	if task.Operation == "install" || task.Operation == "upgrade" {
 		// ResolvedVersion identifies the component package, not the software release.
 		component := task.Component
@@ -1206,7 +1223,7 @@ func (m *Manager) run(item queuedTask) {
 		return
 	}
 	item.request.TaskID = task.ID
-	err := m.executor(ctx, item.request, task.LogPath, reporter)
+	err = m.executor(ctx, item.request, task.LogPath, reporter)
 	// Stop and join the heartbeat writer before persisting the terminal event.
 	// Otherwise its periodic UPDATE can contend with the final task transaction
 	// and leave a successfully verified task indefinitely at 96%.

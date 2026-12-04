@@ -98,7 +98,7 @@ func handlePanelUpdateError(c *gin.Context, err error) {
 	case errors.Is(err, panelupdate.ErrNoUpdate):
 		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "当前没有可安装的新版本"))
 	case errors.Is(err, panelupdate.ErrUpdateBusy):
-		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "已有面板更新正在执行"))
+		core.HandleError(c, core.WrapError(err, core.ErrConflict, "已有面板更新或组件操作正在执行，请等待完成后再更新面板"))
 	case errors.Is(err, panelupdate.ErrRecoveryNeeded):
 		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "检测到中断的更新事务，请先执行 one update rollback --yes"))
 	default:

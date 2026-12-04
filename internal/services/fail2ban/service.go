@@ -484,6 +484,11 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	result.ServiceActive = true
 	if output, err := run(ctx, "status"); err == nil {
 		result.Jails = parseJailList(output)
+		if len(result.Jails) == 0 {
+			result.Warning = "Fail2ban 服务已运行，但尚未启用防护规则；请创建并启用 SSH 或其他防护策略，当前尚未提供自动防护"
+		}
+	} else {
+		result.Warning = "无法读取 Fail2ban 防护规则状态，请检查任务日志和 fail2ban-client status"
 	}
 	bans, _ := s.ListBans(ctx)
 	result.ActiveBans = len(bans)

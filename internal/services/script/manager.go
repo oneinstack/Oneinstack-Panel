@@ -101,6 +101,57 @@ var sensitiveLogAssignmentPattern = regexp.MustCompile(`(?i)(password|passwd|sec
 
 const processCancelGracePeriod = 2 * time.Second
 
+// ActionTerminatedError distinguishes an unexpected process signal from an
+// ordinary script failure. Context cancellation and deadlines are handled first.
+type ActionTerminatedError struct{ Cause error }
+
+func (e *ActionTerminatedError) Error() string     { return e.Cause.Error() }
+func (e *ActionTerminatedError) Unwrap() error     { return e.Cause }
+func (e *ActionTerminatedError) ErrorCode() string { return "ACTION_TERMINATED" }
+func (e *ActionTerminatedError) UserMessage() string {
+	return "组件脚本被信号终止，尚未确认操作成功；请查看任务日志并核对 Panel 重启、任务取消或外部进程终止情况后重试"
+}
+
+type panelUpdateBusyError struct{}
+
+func (*panelUpdateBusyError) Error() string     { return "panel update is in progress" }
+func (*panelUpdateBusyError) ErrorCode() string { return "PANEL_UPDATE_BUSY" }
+func (*panelUpdateBusyError) UserMessage() string {
+	return "Panel 正在更新，组件操作尚未执行；请等待面板更新完成后重试"
+}
+
+// AcquireComponentLifecycleLease holds a shared operations lease across every
+// phase, including verification, state persistence and rollback. Updaters and
+// direct deployment tools take its exclusive counterpart before checking tasks.
+func AcquireComponentLifecycleLease() (*os.File, error) {
+	return acquireLifecycleLease(app.GetBasePath(), syscall.LOCK_SH)
+}
+
+// AcquirePanelReplacementLease is separate from the updater transaction lock:
+// a busy component must not prevent pending-update cleanup or recovery checks.
+func AcquirePanelReplacementLease(installDir string) (*os.File, error) {
+	return acquireLifecycleLease(installDir, syscall.LOCK_EX)
+}
+
+func acquireLifecycleLease(installDir string, mode int) (*os.File, error) {
+	directory := filepath.Join(installDir, "updates")
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return nil, fmt.Errorf("create component lifecycle lock directory: %w", err)
+	}
+	file, err := os.OpenFile(filepath.Join(directory, "operations.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("open component lifecycle lock: %w", err)
+	}
+	if err := syscall.Flock(int(file.Fd()), mode|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, &panelUpdateBusyError{}
+		}
+		return nil, fmt.Errorf("acquire component lifecycle lock: %w", err)
+	}
+	return file, nil
+}
+
 // GetScript 获取脚本内容
 func (sm *ScriptManager) GetScript(scriptType ScriptType, name string) (*ScriptInfo, error) {
 	scriptPath := fmt.Sprintf("scripts/%s/%s.sh", scriptType, name)
@@ -554,6 +605,10 @@ func (e *actionFailure) Unwrap() error {
 // UserMessage exposes the useful script diagnostic without replacing the
 // wrapped error used for classification and cancellation checks.
 func (e *actionFailure) UserMessage() string {
+	var terminated *ActionTerminatedError
+	if errors.As(e.cause, &terminated) {
+		return terminated.UserMessage()
+	}
 	return e.diagnostic
 }
 
@@ -561,7 +616,14 @@ func (e *actionFailure) ErrorCode() string {
 	if e == nil {
 		return ""
 	}
-	return e.errorCode
+	if e.errorCode != "" {
+		return e.errorCode
+	}
+	var provider interface{ ErrorCode() string }
+	if errors.As(e.cause, &provider) {
+		return provider.ErrorCode()
+	}
+	return ""
 }
 
 type actionDiagnosticBuffer struct {
@@ -624,6 +686,11 @@ func (sm *ScriptManager) runInstallActionsContext(
 	output io.Writer,
 	observer ExecutionObserver,
 ) error {
+	lease, err := AcquireComponentLifecycleLease()
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	mainAction := scriptInfo.ActionName
 	if mainAction == "" {
 		mainAction = string(scriptInfo.Type)
@@ -977,6 +1044,12 @@ func (sm *ScriptManager) runActionContext(
 		return ctx.Err()
 	}
 	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				return &ActionTerminatedError{Cause: runErr}
+			}
+		}
 		return runErr
 	}
 	return nil
@@ -1065,6 +1138,10 @@ func taskIDFromLogPath(logPath string) string {
 }
 
 func lifecycleErrorCode(action string, err error) string {
+	var provider interface{ ErrorCode() string }
+	if errors.As(err, &provider) && provider.ErrorCode() != "" {
+		return provider.ErrorCode()
+	}
 	action = strings.ToUpper(strings.TrimSpace(action))
 	if action == "" {
 		action = "ACTION"

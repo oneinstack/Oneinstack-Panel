@@ -519,8 +519,9 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		tx = tx.Where("id = ?", param.Id)
 	}
 
-	if param.Name != "" {
-		tx = tx.Where("name LIKE ?", "%"+param.Name+"%")
+	if keyword := strings.TrimSpace(param.Name); keyword != "" {
+		pattern := "%" + keyword + "%"
+		tx = tx.Where("(name LIKE ? OR `key` LIKE ? OR component LIKE ?)", pattern, pattern, pattern)
 	}
 
 	if param.Key != "" {
@@ -828,7 +829,7 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 	}
 
 	total := paginated.Total
-	totalPages := 0
+	totalPages := paginated.TotalPages
 	if filterByUpdate {
 		filtered := make([]output.Software, 0, len(groupedResults))
 		for _, item := range groupedResults {

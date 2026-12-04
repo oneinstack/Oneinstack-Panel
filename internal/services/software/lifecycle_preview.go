@@ -45,6 +45,9 @@ func PreviewUninstallLifecycle(ctx context.Context, params *input.RemoveParams) 
 	if params == nil {
 		return LifecyclePreview{}, errors.New("uninstall parameters are required")
 	}
+	if err := params.NormalizeIdentity(); err != nil {
+		return LifecyclePreview{}, err
+	}
 	if err := legacyoneinstack.ProtectMutation(app.DB(), params.Name); err != nil {
 		return LifecyclePreview{}, err
 	}
@@ -54,7 +57,18 @@ func PreviewUninstallLifecycle(ctx context.Context, params *input.RemoveParams) 
 	}
 	version := strings.TrimSpace(params.Version)
 	if version == "" {
-		return LifecyclePreview{}, errors.New("uninstall software version is required")
+		var installed models.Software
+		if err := app.DB().Where("`key` = ? AND installed = ?", softwareKey, true).First(&installed).Error; err != nil {
+			return LifecyclePreview{}, errors.New("待卸载软件没有已安装版本，请刷新软件状态后重试")
+		}
+		version = strings.TrimSpace(installed.InstallVersion)
+		if version == "" {
+			version = strings.TrimSpace(installed.Version)
+		}
+		if version == "" {
+			return LifecyclePreview{}, errors.New("待卸载软件没有已安装版本，请刷新软件状态后重试")
+		}
+		params.Version = version
 	}
 	registry, err := scriptregistry.New(app.ONE_CONFIG.ScriptCenter)
 	if err != nil {

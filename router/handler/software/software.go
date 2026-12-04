@@ -310,7 +310,23 @@ func GetLogContent(c *gin.Context) {
 	}
 	// The compatibility endpoint accepts task IDs only. Never fall back to a
 	// client-selected filename when a lookup or ownership check fails.
-	task, err := manager.Get(strings.TrimSpace(c.Query("fn")))
+	taskID := ""
+	for _, name := range []string{"fn", "id", "taskId"} {
+		value := strings.TrimSpace(c.Query(name))
+		if value == "" {
+			continue
+		}
+		if taskID != "" && taskID != value {
+			core.HandleError(c, core.NewFieldError(core.ErrInvalidParameter, "日志参数 fn、id 和 taskId 必须指向同一任务", "taskId"))
+			return
+		}
+		taskID = value
+	}
+	if taskID == "" {
+		core.HandleError(c, core.NewFieldError(core.ErrInvalidParameter, "请提供软件任务 ID，例如 id 或 taskId；不接受日志文件路径", "taskId"))
+		return
+	}
+	task, err := manager.Get(taskID)
 	if err != nil {
 		handleTaskLookupError(c, err)
 		return
@@ -347,6 +363,10 @@ func RemoveSoftware(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		appErr := core.WrapError(err, core.ErrBadRequest, "软件卸载参数格式不正确")
 		core.HandleError(c, appErr)
+		return
+	}
+	if err := req.NormalizeIdentity(); err != nil {
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrInvalidParameter, "软件卸载参数无效", err.Error()))
 		return
 	}
 	userID, ok := middleware.AuthenticatedUserID(c)

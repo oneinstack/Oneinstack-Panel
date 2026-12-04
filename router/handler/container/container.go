@@ -384,6 +384,30 @@ func CreateContainer(c *gin.Context) {
 		badRequest(c, err)
 		return
 	}
+	var memoryLimitMB int64
+	var memoryProvided bool
+	for _, value := range []*int64{request.MemoryLimitMB, request.MemoryLimit, request.Memory} {
+		if value == nil {
+			continue
+		}
+		if memoryProvided && memoryLimitMB != *value {
+			core.HandleError(c, core.NewErrorWithDetail(core.ErrInvalidParameter, "容器内存限制冲突", "memoryLimitMB、memoryLimit 和 memory 的单位均为 MB，同时提供时必须相同"))
+			return
+		}
+		memoryLimitMB, memoryProvided = *value, true
+	}
+	var restart string
+	if request.Restart != nil {
+		restart = strings.TrimSpace(*request.Restart)
+	}
+	if request.RestartPolicy != nil {
+		alias := strings.TrimSpace(*request.RestartPolicy)
+		if request.Restart != nil && restart != alias {
+			core.HandleError(c, core.NewErrorWithDetail(core.ErrInvalidParameter, "容器重启策略冲突", "restart 与 restartPolicy 同时提供时必须相同"))
+			return
+		}
+		restart = alias
+	}
 	// Normalize the documented legacy spelling before entering the same task path.
 	if request.PortMappings != nil {
 		if request.Ports != nil {
@@ -397,8 +421,8 @@ func CreateContainer(c *gin.Context) {
 		Mounts: make([]containerService.Mount, 0, len(request.Mounts)),
 		Name:   request.Name, Image: request.Image, Networks: request.Networks, IPv4: request.IPv4, IPv6: request.IPv6,
 		Command: request.Command, Entrypoint: request.Entrypoint, AutoRemove: request.AutoRemove, Privileged: request.Privileged,
-		TTY: request.TTY, OpenStdin: request.OpenStdin, Restart: request.Restart, CPUWeight: request.CPUWeight, CPULimit: request.CPULimit,
-		MemoryLimitMB: request.MemoryLimitMB, Labels: request.Labels, Environment: request.Environment,
+		TTY: request.TTY, OpenStdin: request.OpenStdin, Restart: restart, CPUWeight: request.CPUWeight, CPULimit: request.CPULimit,
+		MemoryLimitMB: memoryLimitMB, Labels: request.Labels, Environment: request.Environment,
 	}
 	for _, port := range request.Ports {
 		createRequest.Ports = append(createRequest.Ports, containerService.PortMapping{HostIP: port.HostIP, HostPort: port.HostPort, ContainerPort: port.ContainerPort, Protocol: port.Protocol})

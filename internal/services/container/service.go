@@ -669,7 +669,7 @@ func (s *Service) CreateContainer(ctx context.Context, request ContainerCreateRe
 	args = append(args, request.Command...)
 	id, err := s.run(ctx, args...)
 	id = strings.TrimSpace(id)
-	if err != nil || len(request.Ports) == 0 {
+	if err != nil {
 		return id, err
 	}
 	// Inspect persisted bindings before the task starts the container. Do not
@@ -680,10 +680,21 @@ func (s *Service) CreateContainer(ctx context.Context, request ContainerCreateRe
 		}
 		return "", err
 	}
+	if request.MemoryLimitMB > 0 || request.Restart != "" {
+		if err := s.verifyCreatedResourceLimits(ctx, id, request); err != nil {
+			if _, cleanupErr := s.run(ctx, "rm", id); cleanupErr != nil {
+				return "", fmt.Errorf("%w; failed to remove the incomplete container: %v", err, cleanupErr)
+			}
+			return "", err
+		}
+	}
 	return id, nil
 }
 
 func (s *Service) verifyCreatedPortBindings(ctx context.Context, id string, ports []PortMapping) error {
+	if len(ports) == 0 {
+		return nil
+	}
 	output, err := s.run(ctx, "inspect", "--format", "{{json .HostConfig.PortBindings}}", id)
 	if err != nil {
 		return fmt.Errorf("verify container port bindings: %w", err)
@@ -711,6 +722,40 @@ func (s *Service) verifyCreatedPortBindings(ctx context.Context, id string, port
 		}
 		if !found {
 			return errors.New("container creation did not persist the requested port binding")
+		}
+	}
+	return nil
+}
+
+func (s *Service) verifyCreatedResourceLimits(ctx context.Context, id string, request ContainerCreateRequest) error {
+	output, err := s.run(ctx, "inspect", "--format", "{{json .HostConfig}}", id)
+	if err != nil {
+		return fmt.Errorf("verify container resource limits: %w", err)
+	}
+	var host struct {
+		Memory        int64
+		RestartPolicy struct {
+			Name              string
+			MaximumRetryCount int
+		}
+	}
+	if err := json.Unmarshal([]byte(output), &host); err != nil {
+		return fmt.Errorf("decode container resource limits: %w", err)
+	}
+	if request.MemoryLimitMB > 0 && host.Memory != request.MemoryLimitMB*1024*1024 {
+		return errors.New("容器未保存请求的内存限制，已停止创建，请检查 Docker 资源限制支持")
+	}
+	if request.Restart != "" {
+		name, retryValue, _ := strings.Cut(request.Restart, ":")
+		retries := 0
+		if retryValue != "" {
+			retries, err = strconv.Atoi(retryValue)
+			if err != nil {
+				return errors.New("重启策略重试次数无效")
+			}
+		}
+		if host.RestartPolicy.Name != name || host.RestartPolicy.MaximumRetryCount != retries {
+			return errors.New("容器未保存请求的重启策略，已停止创建，请检查 Docker 配置")
 		}
 	}
 	return nil
@@ -982,10 +1027,10 @@ func (s *Service) ObserveContainerAction(ctx context.Context, id string) (Contai
 		state, inspectErr := s.inspectContainerState(observeCtx, id)
 		if inspectErr == nil {
 			last = state
-			if state.NetworkExpected && !state.NetworkConnected {
+			if state.NetworkExpected && !state.NetworkConnected && state.Status != "created" {
 				return state, nil
 			}
-			if state.Status == "restarting" || state.Status == "exited" || state.Status == "dead" || state.Status == "created" {
+			if state.Status == "restarting" || state.Status == "exited" || state.Status == "dead" {
 				return state, nil
 			}
 			now := time.Now()
@@ -1010,6 +1055,9 @@ func (s *Service) ObserveContainerAction(ctx context.Context, id string) (Contai
 		case <-observeCtx.Done():
 			if last.Status == "" {
 				return ContainerActionState{}, fmt.Errorf("容器启动状态探测失败: %w", observeCtx.Err())
+			}
+			if last.Status == "created" {
+				return last, nil
 			}
 			return ContainerActionState{}, fmt.Errorf("%w: 当前状态=%s，NetworkMode=%s，当前网络=[%s]", ErrContainerActionObserveTimeout, last.Status, last.NetworkMode, strings.Join(last.Networks, ", "))
 		case <-ticker.C:

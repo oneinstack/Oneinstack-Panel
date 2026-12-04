@@ -15,10 +15,13 @@ type ContainerCreateRequest struct {
 	Privileged    bool                   `json:"privileged"`
 	TTY           bool                   `json:"tty"`
 	OpenStdin     bool                   `json:"openStdin"`
-	Restart       string                 `json:"restart,omitempty"`
+	Restart       *string                `json:"restart,omitempty"`
+	RestartPolicy *string                `json:"restartPolicy,omitempty"`
 	CPUWeight     int                    `json:"cpuWeight,omitempty"`
 	CPULimit      float64                `json:"cpuLimit,omitempty"`
-	MemoryLimitMB int64                  `json:"memoryLimitMB,omitempty"`
+	MemoryLimitMB *int64                 `json:"memoryLimitMB,omitempty"`
+	MemoryLimit   *int64                 `json:"memoryLimit,omitempty"` // Compatibility alias, in MB.
+	Memory        *int64                 `json:"memory,omitempty"`      // Compatibility alias, in MB.
 	Labels        map[string]string      `json:"labels,omitempty"`
 	Environment   map[string]string      `json:"environment,omitempty"`
 }

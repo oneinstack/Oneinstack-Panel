@@ -40,6 +40,7 @@ var (
 	ErrComposePreviewStale          = errors.New("compose preview is stale")
 	ErrComposeMultiFile             = errors.New("compose multi-file edit unsupported")
 	ErrComposeOperationFailed       = errors.New("compose operation failed")
+	ErrComposePortConflict          = errors.New("compose host port conflict")
 	ErrComposeOperationTimeout      = errors.New("compose operation timed out")
 	ErrComposeConfigUnavailable     = errors.New("compose configuration unavailable")
 	ErrComposeTemplateNotFound      = errors.New("compose template not found")
@@ -1447,6 +1448,9 @@ func (s *Service) composeRun(ctx context.Context, target ComposeProjectTarget, a
 	if errors.Is(err, ErrRuntimeUnavailable) {
 		return "", composeError(ErrRuntimeUnavailable, "Docker 守护进程不可用")
 	}
+	if composePortConflict(err) {
+		return "", composeError(ErrComposePortConflict, "宿主机端口已被占用，请为 Compose 服务分配不同的宿主机端口后重试")
+	}
 	return "", composeError(ErrComposeOperationFailed, "Docker Compose 操作失败")
 }
 
@@ -2326,9 +2330,20 @@ func (s *Service) composeStream(ctx context.Context, target ComposeProjectTarget
 		if strings.Contains(lower, "compose") && strings.Contains(lower, "not a docker command") {
 			return composeError(ErrComposeUnavailable, "Docker Compose 插件不可用")
 		}
+		if composePortConflict(err) {
+			return composeError(ErrComposePortConflict, "宿主机端口已被占用，请为 Compose 服务分配不同的宿主机端口后重试")
+		}
 		return composeError(ErrComposeOperationFailed, "Docker Compose 操作失败，请查看任务日志中的脱敏输出")
 	}
 	return nil
+}
+
+func composePortConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "port is already allocated") || strings.Contains(message, "address already in use")
 }
 
 func composeLogArgs(target ComposeProjectTarget, options ComposeLogOptions, follow bool) ([]string, error) {

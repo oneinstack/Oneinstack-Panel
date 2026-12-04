@@ -588,6 +588,8 @@ func (m *CreateTaskManager) composeLineEmitter(taskID, operation string) func(st
 
 func composeTaskFailure(err error) (string, string) {
 	switch {
+	case errors.Is(err, ErrComposePortConflict):
+		return "COMPOSE_PORT_CONFLICT", "宿主机端口已被占用，请为 Compose 服务分配不同的宿主机端口后重试"
 	case errors.Is(err, ErrComposeDatabaseMigration):
 		return "COMPOSE_DATABASE_MIGRATION_FAILED", "数据库迁移服务执行失败，业务表未完成初始化，请查看迁移服务日志后重试"
 	case errors.Is(err, ErrComposeMigrationOrderInvalid):

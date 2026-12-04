@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"oneinstack/internal/services/script"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -151,7 +153,6 @@ func (m *Manager) Apply(ctx context.Context) (finalStatus Status, finalErr error
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Status{}, fmt.Errorf("inspect active update transaction: %w", err)
 	}
-
 	started := m.now().UTC()
 	status := Status{
 		State: StateChecking, CurrentVersion: m.config.CurrentVersion,
@@ -163,6 +164,11 @@ func (m *Manager) Apply(ctx context.Context) (finalStatus Status, finalErr error
 	defer func() {
 		finalStatus = status
 	}()
+	lease, err := m.acquireReplacementLease()
+	if err != nil {
+		return m.fail(&status, err)
+	}
+	defer lease.Close()
 
 	result, manifest, artifact, err := m.checkUpdate(ctx)
 	if err != nil {
@@ -430,6 +436,11 @@ func (m *Manager) RollbackLast(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	defer releaseLock(lock)
+	lease, err := m.acquireReplacementLease()
+	if err != nil {
+		return Status{}, err
+	}
+	defer lease.Close()
 	snapshot, err := m.readJournal()
 	if err != nil {
 		return Status{}, err
@@ -466,6 +477,8 @@ func (m *Manager) fail(status *Status, err error) (Status, error) {
 
 func statusErrorCode(err error) string {
 	switch {
+	case errors.Is(err, ErrUpdateBusy):
+		return StatusErrorOperationBusy
 	case errors.Is(err, ErrNoUpdate):
 		return StatusErrorNoUpdate
 	case errors.Is(err, ErrIncompatible):
@@ -934,6 +947,15 @@ func (m *Manager) journalPath() string {
 
 func (m *Manager) lockPath() string {
 	return filepath.Join(m.updateRoot(), "update.lock")
+}
+
+func (m *Manager) acquireReplacementLease() (*os.File, error) {
+	file, err := script.AcquirePanelReplacementLease(m.config.InstallDir)
+	var provider interface{ ErrorCode() string }
+	if errors.As(err, &provider) && provider.ErrorCode() == "PANEL_UPDATE_BUSY" {
+		return nil, ErrUpdateBusy
+	}
+	return file, err
 }
 
 func (m *Manager) acquireLock() (*os.File, error) {

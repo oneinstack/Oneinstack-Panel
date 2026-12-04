@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"oneinstack/internal/services/scriptregistry"
 )
@@ -119,8 +120,9 @@ func decodeInstallParameterValue(raw json.RawMessage) (string, error) {
 }
 
 type RemoveParams struct {
-	Name                    string `json:"name" binding:"required"`    //安装的服务
-	Version                 string `json:"version" binding:"required"` //安装的版本
+	Name                    string `json:"name"`
+	Key                     string `json:"key,omitempty"`
+	Version                 string `json:"version"`
 	DataPolicy              string `json:"dataPolicy,omitempty"`
 	ConfirmDataDeletion     bool   `json:"confirmDataDeletion,omitempty"`
 	ArchiveRetentionDays    int    `json:"archiveRetentionDays,omitempty"`
@@ -132,6 +134,20 @@ type RemoveParams struct {
 	// ResolvedPackage is server-owned preview state. Execution must use the
 	// exact signed package reviewed by the user.
 	ResolvedPackage *scriptregistry.PackagePin `json:"resolvedPackage,omitempty"`
+}
+
+func (p *RemoveParams) NormalizeIdentity() error {
+	p.Name, p.Key, p.Version = strings.TrimSpace(p.Name), strings.TrimSpace(p.Key), strings.TrimSpace(p.Version)
+	if p.Name != "" && p.Key != "" && p.Name != p.Key {
+		return fmt.Errorf("卸载参数 name 与 key 必须相同")
+	}
+	if p.Name == "" {
+		p.Name = p.Key
+	}
+	if p.Name == "" {
+		return fmt.Errorf("请提供待卸载软件的 name 或 key，例如 fail2ban；version 可省略并使用已安装版本")
+	}
+	return nil
 }
 
 //

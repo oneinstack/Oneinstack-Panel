@@ -29,7 +29,7 @@ var (
 	ErrIncompatible       = errors.New("panel update is incompatible with this installation")
 	ErrTargetChanged      = errors.New("Center-assigned panel update target changed")
 	ErrNoUpdate           = errors.New("no newer update is available")
-	ErrUpdateBusy         = errors.New("another panel update is running")
+	ErrUpdateBusy         = errors.New("a panel update or component operation is running; wait for it to finish before updating Panel")
 	ErrUpdateStart        = errors.New("independent panel update service could not be started")
 	ErrRecoveryNeeded     = errors.New("an interrupted panel update must be rolled back before retrying")
 	ErrCenterTimeout      = errors.New("panel update Center request timed out")
@@ -43,6 +43,7 @@ var (
 
 const (
 	StatusErrorNoUpdate           = "no_update"
+	StatusErrorOperationBusy      = "operation_busy"
 	StatusErrorIncompatible       = "incompatible"
 	StatusErrorTargetChanged      = "target_changed"
 	StatusErrorRecoveryNeeded     = "recovery_required"

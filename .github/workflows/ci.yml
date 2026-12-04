@@ -18,6 +18,8 @@ jobs:
   quality:
     name: Format, vet, test and scripts
     runs-on: ubuntu-latest
+    env:
+      ONEINSTACK_BASE_PATH: ${{ runner.temp }}/one-panel-test-runtime
     steps:
       - name: Check out source
         uses: actions/checkout@v6
