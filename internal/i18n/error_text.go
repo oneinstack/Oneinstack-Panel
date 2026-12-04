@@ -933,6 +933,7 @@ var englishTerms = map[string]string{
 }
 
 var englishErrorTexts = map[string]string{
+	"Redis 安全升级未完成，请选择已发布的 7.4.12+（7.4.x）或 8.12.x；现有 7.4 默认保持同分支，8.4 已停止维护，其数据不可降级至 7.4":             "Redis security remediation is incomplete. Select a published Redis 7.4.12+ in 7.4.x or Redis 8.12.x. Keep installed 7.4 on its branch by default. Redis 8.4 is end-of-life; never downgrade its data to 7.4.",
 	"Node.js 安全升级未完成，请选择已发布的 Node.js 22.23.5+（22.x 分支），并先升级至受支持系统；Node.js 16 已停止安全维护，CentOS 7 不支持新装": "Node.js security remediation is incomplete. Select a published Node.js 22.23.5+ package in the 22.x branch on a qualified OS. Node.js 16 is end-of-life; migrate CentOS 7 before installing.",
 	"Apache 安全升级未完成，请选择已发布的 Apache 2.4.71+ 组件包，并同步更新 nghttp2 和 APR-util 依赖":                          "Apache security remediation is incomplete. Select a published Apache 2.4.71+ component package with updated nghttp2 and APR-util dependencies.",
 	"Adminer 安全升级未完成，请选择已发布的 Adminer 6.3.1+，并使用 PHP 5.4+；旧版本存在 SQLite 文件写入及 HTML 属性注入风险":             "Adminer security remediation is incomplete. Select a published Adminer 6.3.1+ release with PHP 5.4+; older releases have SQLite file-write and login-page injection risks.",

@@ -90,7 +90,7 @@ func TestManagerCancelsRunningTask(t *testing.T) {
 		return ctx.Err()
 	})
 	task, err := manager.Submit(InstallRequest{
-		Key: "redis", Version: "7.4.8",
+		Key: "redis", Version: "7.4.12",
 	}, 9)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestManagerMarksRecoveryRequiredWhenRollbackFails(t *testing.T) {
 		reporter.OnRollbackComplete(errors.New("restore service failed"))
 		return errors.New("install failed")
 	})
-	task, err := manager.Submit(InstallRequest{Key: "redis", Version: "7.4.8"}, 9)
+	task, err := manager.Submit(InstallRequest{Key: "redis", Version: "7.4.12"}, 9)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +487,7 @@ func TestManagerStopSafelyInterruptsRunningTask(t *testing.T) {
 		return ctx.Err()
 	})
 	task, err := manager.Submit(InstallRequest{
-		Key: "redis", Version: "7.4.8",
+		Key: "redis", Version: "7.4.12",
 	}, 9)
 	if err != nil {
 		t.Fatal(err)
@@ -511,7 +511,7 @@ func TestManagerStopSafelyInterruptsRunningTask(t *testing.T) {
 		t.Fatalf("unexpected shutdown task: %#v", task)
 	}
 	if _, err := manager.Submit(InstallRequest{
-		Key: "redis", Version: "7.4.8",
+		Key: "redis", Version: "7.4.12",
 	}, 9); err == nil {
 		t.Fatal("stopping manager accepted a new task")
 	}

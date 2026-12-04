@@ -99,8 +99,9 @@
     },
     {
       "component": "redis",
-      "version": "1.0.22",
-      "sha256": "a8e45676fcdb4822c9bb14da540fd05391675878705a35888a119355347302f3"
+      "version": "1.0.38",
+      "sha256": "30cbf3d8190bc0040a72d11e65c1a667c4914c0ec0776a9663c8ee7ec7efb0c3",
+      "sourceCommit": "48dd519b030d701af7bf1ef03f2a7b91808084f4"
     },
     {
       "component": "tengine",

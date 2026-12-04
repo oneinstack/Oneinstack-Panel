@@ -20,7 +20,7 @@ func TestProductionBundledPackagesValidate(t *testing.T) {
 		"nginx":     {"1.26.2", "1.28.2", "1.31.0"},
 		"mysql":     {"8.0.45"},
 		"php":       {"8.1.34", "8.2.30", "8.3.30"},
-		"redis":     {"7.4.8"},
+		"redis":     {"7.4.12"},
 	}
 	for component, softwareVersions := range expected {
 		t.Run(component, func(t *testing.T) {
