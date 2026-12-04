@@ -25,6 +25,8 @@ func (e *AdminerSecurityUpdateError) UserMessage(locale string) string {
 // and recovered install tasks. Maintenance keeps the installed version usable.
 func ValidateInstallationSecurity(component, version string) error {
 	switch strings.ToLower(strings.TrimSpace(component)) {
+	case "minio":
+		return &MinIOSecurityUpdateError{Version: version}
 	case "redis":
 		return validateRedisInstallationVersion(version)
 	case "nodejs":
