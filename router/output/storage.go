@@ -23,6 +23,7 @@ type DatabaseLibrary struct {
 	User               string    `json:"user"`
 	PasswordConfigured bool      `json:"passwordConfigured"`
 	Encoding           string    `json:"encoding"`
+	CapacitySource     string    `json:"capacitySource"`
 	Capacity           string    `json:"capacity"`
 	PAddr              string    `json:"p_addr"`
 	Type               string    `json:"type"`

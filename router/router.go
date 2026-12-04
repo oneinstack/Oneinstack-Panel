@@ -348,6 +348,7 @@ func SetupRouter() *gin.Engine {
 		storageg.POST("/liblist", middleware.RequirePermission("database.read"), storage.GetLib)
 		storageg.POST("/rklist", middleware.RequirePermission("database.read"), storage.GetRedisKeys)
 		storageg.POST("/info", middleware.RequirePermission("database.read"), storage.Info)
+		storageg.GET("/phpmyadmin/entry", middleware.RequirePermission("database.write"), storage.PhpMyAdminEntry)
 		storageg.POST("/backups", middleware.RequirePermission("database.write"), storage.CreateDatabaseBackup)
 		storageg.GET("/backups", middleware.RequirePermission("database.read"), storage.ListDatabaseBackups)
 		storageg.GET("/backups/:id/download", middleware.RequirePermission("database.read"), storage.DownloadDatabaseBackup)

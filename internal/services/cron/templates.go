@@ -3,10 +3,12 @@ package cron
 import (
 	"errors"
 	"fmt"
+	"oneinstack/internal/models"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"oneinstack/app"
@@ -48,6 +50,27 @@ var supportedServices = []string{
 }
 
 var templateRegistry = map[string]templateSpec{
+	"database-backup": {
+		definition: TemplateDefinition{
+			ID: "database-backup", Name: "MySQL 数据库备份",
+			Description: "通过数据库任务引擎备份指定数据库，凭据加密保存，不填写 Shell 或密码。",
+			Parameters:  []TemplateParameter{{Name: "libraryId", Label: "数据库 ID", Type: "text", Required: true, Description: "填写数据库列表中的 ID，仅支持 MySQL。"}},
+		},
+		validate: func(parameters map[string]string) (map[string]string, error) {
+			if err := requireOnlyParameters(parameters, "libraryId"); err != nil {
+				return nil, err
+			}
+			id, err := strconv.ParseInt(strings.TrimSpace(parameters["libraryId"]), 10, 64)
+			if err != nil || id <= 0 {
+				return nil, errors.New("请选择有效的 MySQL 数据库")
+			}
+			var library models.Library
+			if err := app.DB().First(&library, id).Error; err != nil || library.Type != "mysql" {
+				return nil, errors.New("请选择已同步的 MySQL 数据库")
+			}
+			return map[string]string{"libraryId": strconv.FormatInt(id, 10)}, nil
+		},
+	},
 	"disk-usage-report": {
 		definition: TemplateDefinition{
 			ID: "disk-usage-report", Name: "磁盘空间报告",
@@ -149,6 +172,9 @@ func templateCommand(
 	spec, exists := templateRegistry[templateID]
 	if !exists {
 		return "", nil, errors.New("unsupported task template")
+	}
+	if spec.command == nil {
+		return "", nil, errors.New("this template runs through the database task engine")
 	}
 	return spec.command(parameters)
 }

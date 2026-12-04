@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"oneinstack/app"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 )
 
 const ApprovalActionDatabaseCredentialReveal = "database.credential.reveal"
@@ -69,9 +71,13 @@ func ADDLib(c *gin.Context) {
 	if err := req.Validate(); err != nil {
 		message := "数据库参数无效"
 		if req.ID <= 0 {
-			message = "未检测到可用 MySQL 实例，请先安装或修复 MySQL"
+			message = "请选择有效的数据库连接；本机服务已运行时，请先添加并测试本机连接"
 		}
-		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, message))
+		if req.ID <= 0 {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, message, "id"))
+		} else {
+			core.HandleError(c, core.NewErrorWithDetail(core.ErrBadRequest, message, err.Error()))
+		}
 		return
 	}
 	credential, err := storage.AddLibs(&req)
@@ -184,6 +190,29 @@ func TestStorageConnection(c *gin.Context) {
 }
 
 func handleStorageOperationError(c *gin.Context, err error, code core.ErrorCode, message string) {
+	var mysqlErr *mysqlDriver.MySQLError
+	if errors.As(err, &mysqlErr) {
+		switch mysqlErr.Number {
+		case 1007:
+			err = storage.ErrDatabaseAlreadyExists
+		case 1396:
+			err = storage.ErrDatabaseUserAlreadyExists
+		}
+	}
+	switch {
+	case errors.Is(err, storage.ErrConnectionNotFound):
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "数据库连接不存在，请刷新连接列表或添加并测试本机连接", "id"))
+		return
+	case errors.Is(err, storage.ErrDatabaseAlreadyExists):
+		core.HandleError(c, core.NewFieldError(core.ErrConflict, "数据库名称已存在，请使用其他名称或同步已有数据库", "name"))
+		return
+	case errors.Is(err, storage.ErrDatabaseUserAlreadyExists):
+		core.HandleError(c, core.NewFieldError(core.ErrConflict, "同名数据库账号已存在，请使用其他数据库名称", "name"))
+		return
+	case errors.Is(err, storage.ErrSystemDatabase):
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "系统数据库名称保留，不能用于创建数据库", "name"))
+		return
+	}
 	if errors.Is(err, storage.ErrConnectionAlreadyExists) {
 		core.HandleError(c, core.NewErrorWithDetail(
 			core.ErrConflict,
@@ -243,6 +272,7 @@ func storageConnectionError(err error) *core.AppError {
 		strings.Contains(lower, "invalid username"),
 		strings.Contains(lower, "invalid password"),
 		strings.Contains(lower, "wrongpass"),
+		strings.Contains(lower, "noauth"),
 		strings.Contains(lower, "invalid username-password pair"):
 		appErr = core.NewErrorWithDetail(
 			core.ErrBadRequest,
@@ -280,6 +310,10 @@ func SyncStorage(c *gin.Context) {
 		core.HandleError(c, appErr)
 		return
 	}
+	if req.ID <= 0 {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "请选择有效的数据库连接", "id"))
+		return
+	}
 	err := storage.Sync(&req)
 	if err != nil {
 		handleStorageOperationError(c, err, core.ErrInternalError, "同步数据库信息失败")
@@ -292,6 +326,10 @@ func GetLib(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		appErr := core.WrapError(err, core.ErrBadRequest, "数据库查询参数格式不正确")
 		core.HandleError(c, appErr)
+		return
+	}
+	if req.Type != "" && req.Type != "mysql" && req.Type != "redis" {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "数据库类型仅支持 mysql 或 redis", "type"))
 		return
 	}
 	data, err := storage.LibList(&req)
@@ -307,6 +345,10 @@ func GetRedisKeys(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		appErr := core.WrapError(err, core.ErrBadRequest, "Redis 查询参数格式不正确")
 		core.HandleError(c, appErr)
+		return
+	}
+	if req.ID <= 0 || req.RDB < 0 {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "请选择有效的 Redis 连接及逻辑数据库", "id"))
 		return
 	}
 	data, err := storage.RedisKeyList(&req)
@@ -378,6 +420,12 @@ func UpdateLibraryCredential(c *gin.Context) {
 		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "数据库标识无效"))
 		return
 	}
+	if req.Password != "" {
+		if err := input.ValidateDatabaseUserPassword(req.Password); err != nil {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "数据库密码必须为 12–128 字节，且不能包含空字符或首尾空白", "password"))
+			return
+		}
+	}
 	credential, err := storage.UpdateLibraryCredential(id, req.Password)
 	if err != nil {
 		handleStorageOperationError(c, err, core.ErrBadRequest, "修改数据库账号密码失败")
@@ -412,4 +460,31 @@ func ExecuteRevealCredentialApproval(payload RevealCredentialApprovalPayload) (a
 
 func ExecuteDeleteConnectionApproval(payload DeleteConnectionApprovalPayload) error {
 	return storage.Del(&input.IDParam{ID: payload.ConnectionID})
+}
+
+// PhpMyAdminEntry verifies the fixed local entry; clients never provide a URL
+// or cause this read endpoint to create routes or reload a web server.
+func PhpMyAdminEntry(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/phpMyAdmin/index.php", nil)
+	if err != nil {
+		core.HandleError(c, core.NewError(core.ErrServiceUnavailable, "phpMyAdmin 入口检查失败"))
+		return
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	response, err := client.Do(request)
+	ready := false
+	if err == nil {
+		defer response.Body.Close()
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		lower := strings.ToLower(string(body))
+		ready = readErr == nil && response.StatusCode == http.StatusOK && strings.Contains(lower, "phpmyadmin") && !strings.Contains(lower, "<?php") && strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/html")
+	}
+	if !ready {
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrServiceUnavailable, "phpMyAdmin Web 入口不可用", "请在软件商店修复 phpMyAdmin，并检查默认站点、PHP-FPM 和 Web 服务配置；安装记录或目录存在不代表入口可访问。"))
+		return
+	}
+	core.HandleSuccess(c, gin.H{"path": "/phpMyAdmin/index.php", "port": 80, "scheme": "http"})
 }

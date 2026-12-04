@@ -130,6 +130,22 @@ func (s *MysqlOP) Sync() error {
 	if err != nil {
 		return err
 	}
+	// ALLOCATED_SIZE is physical allocation rather than stale table statistics.
+	// Shared tablespaces cannot be attributed to one schema. Older servers or
+	// restricted accounts keep the explicitly labelled statistics fallback.
+	type allocation struct {
+		DbName string
+		Usage  float64
+	}
+	var allocations []allocation
+	allocationContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	allocated := map[string]float64{}
+	if err := s.DB.WithContext(allocationContext).Raw("SELECT SUBSTRING_INDEX(NAME, '/', 1) AS DbName, SUM(ALLOCATED_SIZE) AS `Usage` FROM information_schema.INNODB_TABLESPACES WHERE SPACE_TYPE = 'Single' AND NAME LIKE '%/%' GROUP BY SUBSTRING_INDEX(NAME, '/', 1)").Scan(&allocations).Error; err == nil {
+		for _, item := range allocations {
+			allocated[item.DbName] = item.Usage
+		}
+	}
 	ls := []models.Library{}
 	// 获取每个数据库的用户权限信息
 	for _, dbInfo := range dbInfos {
@@ -151,15 +167,21 @@ func (s *MysqlOP) Sync() error {
 			return err
 		}
 
+		capacity, capacitySource := dbInfo.Usage, "statistics_estimate"
+		if physical, ok := allocated[dbInfo.DbName]; ok && physical > capacity {
+			capacity = physical
+			capacitySource = "allocated_lower_bound"
+		}
 		l := models.Library{
-			PID:      s.ID,
-			Name:     dbInfo.DbName,
-			User:     "",
-			Password: "",
-			Encoding: dbInfo.Encoding,
-			Capacity: ConvertBytes(dbInfo.Usage),
-			PAddr:    fmt.Sprintf("%s:%v", s.Addr, s.Port),
-			Type:     s.Type,
+			PID:            s.ID,
+			Name:           dbInfo.DbName,
+			User:           "",
+			Password:       "",
+			Encoding:       dbInfo.Encoding,
+			Capacity:       ConvertBytes(capacity),
+			CapacitySource: capacitySource,
+			PAddr:          fmt.Sprintf("%s:%v", s.Addr, s.Port),
+			Type:           s.Type,
 		}
 		// 输出数据库信息和其访问用户
 		fmt.Printf("Database: %s, Usage: %.2f bytes\n", dbInfo.DbName, dbInfo.Usage)
@@ -192,9 +214,10 @@ func persistSyncedMySQLLibraries(
 		item := &discovered[i]
 		if current := byName[item.Name]; current != nil {
 			updates := map[string]any{
-				"capacity": item.Capacity,
-				"p_addr":   item.PAddr,
-				"type":     "mysql",
+				"capacity":        item.Capacity,
+				"capacity_source": item.CapacitySource,
+				"p_addr":          item.PAddr,
+				"type":            "mysql",
 			}
 			if strings.TrimSpace(item.User) != "" {
 				updates["user"] = item.User
@@ -270,7 +293,7 @@ func (s *MysqlOP) CreateLibrary(lb *models.Library) error {
 		return err
 	}
 	if databaseCount > 0 {
-		return fmt.Errorf("database %s already exists", lib)
+		return ErrDatabaseAlreadyExists
 	}
 	var userCount int64
 	if err := s.DB.Raw(
@@ -282,9 +305,7 @@ func (s *MysqlOP) CreateLibrary(lb *models.Library) error {
 	}
 	if userCount > 0 {
 		return fmt.Errorf(
-			"database user %s@%s already exists",
-			lb.User,
-			managedMySQLAccountHost,
+			"%w", ErrDatabaseUserAlreadyExists,
 		)
 	}
 	sqlDB, err := s.DB.DB()

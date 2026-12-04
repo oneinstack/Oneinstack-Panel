@@ -10,8 +10,10 @@ import (
 	"oneinstack/core"
 	"oneinstack/internal/i18n"
 	"oneinstack/internal/models"
+	accessservice "oneinstack/internal/services/access"
 	"oneinstack/internal/services/cron"
 	"oneinstack/router/input"
+	"oneinstack/router/middleware"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +105,13 @@ func AddCron(c *gin.Context) {
 	}
 
 	taskType := normalizeCronTaskType(param.TaskType, param.TemplateID)
+	if strings.EqualFold(strings.TrimSpace(param.TemplateID), "database-backup") {
+		access, ok := middleware.UserAccess(c)
+		if !ok || !access.HasPermission(accessservice.PermissionDatabaseWrite) {
+			core.HandleError(c, core.NewError(core.ErrForbidden, "无权创建数据库备份任务"))
+			return
+		}
+	}
 	if taskType == cron.TaskTypeShell && !param.ConfirmUnsafeShell {
 		core.HandleError(c, core.NewError(
 			core.ErrBadRequest,
@@ -117,6 +126,7 @@ func AddCron(c *gin.Context) {
 	job := &models.CronJob{
 		Command:           param.Command,
 		TaskType:          taskType,
+		RequestedBy:       cronRequestedBy(c),
 		TemplateID:        param.TemplateID,
 		TemplateParams:    param.TemplateParams,
 		Schedule:          strings.Join(param.Schedule, ","),
@@ -150,6 +160,13 @@ func UpdateCron(c *gin.Context) {
 		return
 	}
 	taskType := normalizeCronTaskType(param.TaskType, param.TemplateID)
+	if strings.EqualFold(strings.TrimSpace(param.TemplateID), "database-backup") {
+		access, ok := middleware.UserAccess(c)
+		if !ok || !access.HasPermission(accessservice.PermissionDatabaseWrite) {
+			core.HandleError(c, core.NewError(core.ErrForbidden, "无权创建数据库备份任务"))
+			return
+		}
+	}
 	if taskType == cron.TaskTypeShell && !param.ConfirmUnsafeShell {
 		core.HandleError(c, core.NewError(
 			core.ErrBadRequest,
@@ -164,6 +181,7 @@ func UpdateCron(c *gin.Context) {
 	updateData := &models.CronJob{
 		Command:           param.Command,
 		TaskType:          taskType,
+		RequestedBy:       cronRequestedBy(c),
 		TemplateID:        param.TemplateID,
 		TemplateParams:    param.TemplateParams,
 		Schedule:          strings.Join(param.Schedule, ","),
@@ -260,6 +278,9 @@ func EnableCron(c *gin.Context) {
 		core.HandleError(c, appErr)
 		return
 	}
+	if !authorizeDatabaseBackupSchedules(c, param.IDs) {
+		return
+	}
 	service, ok := cronServiceOrUnavailable(c)
 	if !ok {
 		return
@@ -277,6 +298,9 @@ func RunCron(c *gin.Context) {
 		core.HandleError(c, core.NewError(core.ErrBadRequest, "请选择要执行的计划任务"))
 		return
 	}
+	if !authorizeDatabaseBackupSchedules(c, []int{int(param.ID)}) {
+		return
+	}
 	service, ok := cronServiceOrUnavailable(c)
 	if !ok {
 		return
@@ -291,6 +315,15 @@ func RunCron(c *gin.Context) {
 
 func ListTemplates(c *gin.Context) {
 	templates := cron.Templates()
+	access, _ := middleware.UserAccess(c)
+	filtered := templates[:0]
+	for _, template := range templates {
+		if template.ID == "database-backup" && (access == nil || !access.HasPermission(accessservice.PermissionDatabaseWrite)) {
+			continue
+		}
+		filtered = append(filtered, template)
+	}
+	templates = filtered
 	locale := c.GetString("locale")
 	for index := range templates {
 		templates[index].Name = i18n.LocalizeBusinessText(locale, templates[index].Name)
@@ -427,4 +460,26 @@ func StopService(ctx context.Context) error {
 		return cronServiceErr
 	}
 	return cronService.Stop(ctx)
+}
+
+func cronRequestedBy(c *gin.Context) int64 {
+	id, _ := middleware.AuthenticatedUserID(c)
+	return id
+}
+
+func authorizeDatabaseBackupSchedules(c *gin.Context, ids []int) bool {
+	access, _ := middleware.UserAccess(c)
+	if access != nil && access.HasPermission(accessservice.PermissionDatabaseWrite) {
+		return true
+	}
+	var count int64
+	if err := app.DB().Model(&models.CronJob{}).Where("id IN ? AND template_id = ?", ids, "database-backup").Count(&count).Error; err != nil {
+		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取计划任务失败"))
+		return false
+	}
+	if count > 0 {
+		core.HandleError(c, core.NewError(core.ErrForbidden, "无权执行数据库备份任务"))
+		return false
+	}
+	return true
 }

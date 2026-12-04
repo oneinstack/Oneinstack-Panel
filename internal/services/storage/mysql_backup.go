@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"oneinstack/app"
 	"oneinstack/internal/models"
@@ -324,4 +326,46 @@ func checkDatabaseBackupDiskSpace(directory string) error {
 		)
 	}
 	return nil
+}
+
+var databaseManagerState struct {
+	sync.Mutex
+	db      *gorm.DB
+	manager *databasetask.Manager
+}
+
+// DatabaseTaskManager is shared by HTTP, approvals and scheduled backups.
+func DatabaseTaskManager() (*databasetask.Manager, error) {
+	databaseManagerState.Lock()
+	defer databaseManagerState.Unlock()
+	database := app.DB()
+	if database == nil {
+		return nil, errors.New("database is not initialized")
+	}
+	if databaseManagerState.manager == nil || databaseManagerState.db != database {
+		backupRoot := strings.TrimSpace(os.Getenv("ONEINSTACK_DATABASE_BACKUP_DIR"))
+		if backupRoot == "" {
+			backupRoot = filepath.Join(app.GetBasePath(), "backups", "database")
+		}
+		logRoot := strings.TrimSpace(os.Getenv("ONEINSTACK_DATABASE_TASK_LOG_DIR"))
+		if logRoot == "" {
+			logRoot = filepath.Join(app.GetBasePath(), "logs", "database")
+		}
+		databaseManagerState.manager = databasetask.NewManager(database, backupRoot, logRoot, NewMySQLDatabaseOperator())
+		databaseManagerState.db = database
+	}
+	if err := databaseManagerState.manager.Start(); err != nil {
+		return nil, err
+	}
+	return databaseManagerState.manager, nil
+}
+
+func StopDatabaseTaskManager(ctx context.Context) error {
+	databaseManagerState.Lock()
+	manager := databaseManagerState.manager
+	databaseManagerState.Unlock()
+	if manager == nil {
+		return nil
+	}
+	return manager.Stop(ctx)
 }

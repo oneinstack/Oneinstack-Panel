@@ -14,12 +14,17 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
 )
 
 var (
+	ErrDatabaseAlreadyExists        = errors.New("database already exists")
+	ErrDatabaseUserAlreadyExists    = errors.New("database user already exists")
+	ErrSystemDatabase               = errors.New("system database is reserved")
+	ErrConnectionNotFound           = errors.New("database connection not found")
 	ErrLibraryNotFound              = errors.New("database library not found")
 	ErrLibraryCredentialUnavailable = errors.New("database library has no managed MySQL account")
 	ErrLibraryCredentialCorrupt     = errors.New("database library credential cannot be decrypted")
@@ -27,6 +32,17 @@ var (
 	ErrConnectionUnavailable        = errors.New("database connection unavailable")
 	ErrConnectionTestFailed         = errors.New("database connection test failed")
 )
+
+// Bounded locks serialize metadata discovery with connection/library changes.
+// Remote queries stay outside the SQLite transaction; readers keep the last
+// complete snapshot until the replacement transaction commits.
+var storageMutationLocks [32]sync.Mutex
+
+func lockStorageMutation(id int64) func() {
+	lock := &storageMutationLocks[uint64(id)%uint64(len(storageMutationLocks))]
+	lock.Lock()
+	return lock.Unlock
+}
 
 var managedLocalMySQLUsernamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
@@ -48,6 +64,7 @@ func IsConnectionError(err error) bool {
 		"invalid username",
 		"invalid password",
 		"wrongpass",
+		"noauth",
 		"invalid username-password pair",
 		"connection refused",
 		"connection reset",
@@ -155,8 +172,14 @@ func List(ty string) ([]output.StorageConnection, error) {
 }
 
 func LibList(param *input.QueryParam) (*services.PaginatedResult[output.DatabaseLibrary], error) {
+	if param.Type == "" {
+		param.Type = "mysql"
+	}
 	if param.Type == "redis" {
 		return GetRedisLib(param)
+	}
+	if param.Type != "mysql" {
+		return nil, fmt.Errorf("unsupported database type")
 	}
 	query := app.DB().Where("type = ?", param.Type)
 	if param.ID > 0 {
@@ -209,8 +232,13 @@ func GetRedisLib(param *input.QueryParam) (*services.PaginatedResult[output.Data
 }
 
 func AddLibs(param *input.LibParam) (*output.DatabaseCredential, error) {
+	unlock := lockStorageMutation(param.ID)
+	defer unlock()
 	if param.ID <= 0 {
-		return nil, fmt.Errorf("未检测到可用 MySQL 实例，请先安装或修复 MySQL")
+		return nil, ErrConnectionNotFound
+	}
+	if isSystemDatabase(param.Name) {
+		return nil, ErrSystemDatabase
 	}
 	s, err := loadStorage(param.ID)
 	if err != nil {
@@ -236,7 +264,7 @@ func AddLibs(param *input.LibParam) (*output.DatabaseCredential, error) {
 		return nil, err
 	}
 	if existing > 0 {
-		return nil, fmt.Errorf("database %s already exists in Panel", param.Name)
+		return nil, fmt.Errorf("%w: recorded library", ErrDatabaseAlreadyExists)
 	}
 	op, err := newStorageOP(s, param.Name)
 	if err != nil {
@@ -282,6 +310,8 @@ func AddLibs(param *input.LibParam) (*output.DatabaseCredential, error) {
 }
 
 func Del(param *input.IDParam) error {
+	unlock := lockStorageMutation(param.ID)
+	defer unlock()
 	return app.DB().Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("p_id = ?", param.ID).Delete(&models.Library{}).Error; err != nil {
 			return err
@@ -291,6 +321,8 @@ func Del(param *input.IDParam) error {
 }
 
 func Sync(param *input.IDParam) error {
+	unlock := lockStorageMutation(param.ID)
+	defer unlock()
 	m, err := loadStorage(param.ID)
 	if err != nil {
 		return err
@@ -307,6 +339,8 @@ func Sync(param *input.IDParam) error {
 }
 
 func Update(param *input.AddParam) error {
+	unlock := lockStorageMutation(param.ID)
+	defer unlock()
 	normalizeConnectionParam(param)
 	s, err := loadStorage(param.ID)
 	if err != nil {
@@ -469,6 +503,11 @@ func storageEnvironmentStatus(
 
 func DeleteLibrary(param *input.DeleteLibraryParam) error {
 	var library models.Library
+	if err := app.DB().First(&library, param.ID).Error; err != nil {
+		return err
+	}
+	unlock := lockStorageMutation(library.PID)
+	defer unlock()
 	if err := app.DB().First(&library, param.ID).Error; err != nil {
 		return err
 	}
@@ -847,6 +886,14 @@ func GetLibraryCredential(id int64) (*output.DatabaseCredential, error) {
 		}
 		return nil, fmt.Errorf("load database library id=%d: %w", id, err)
 	}
+	unlock := lockStorageMutation(library.PID)
+	defer unlock()
+	if err := app.DB().First(&library, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("%w: id=%d", ErrLibraryNotFound, id)
+		}
+		return nil, err
+	}
 	if library.Type != "mysql" || strings.TrimSpace(library.User) == "" {
 		return nil, fmt.Errorf("%w: id=%d", ErrLibraryCredentialUnavailable, id)
 	}
@@ -881,6 +928,11 @@ func UpdateLibraryCredential(id int64, password string) (*output.DatabaseCredent
 	if id <= 0 {
 		return nil, fmt.Errorf("database is required")
 	}
+	if err := app.DB().First(&library, id).Error; err != nil {
+		return nil, err
+	}
+	unlock := lockStorageMutation(library.PID)
+	defer unlock()
 	if err := app.DB().First(&library, id).Error; err != nil {
 		return nil, err
 	}
@@ -966,10 +1018,13 @@ func testStorageConnectionContext(ctx context.Context, storage *models.Storage) 
 
 func loadStorage(id int64) (*models.Storage, error) {
 	if id <= 0 {
-		return nil, fmt.Errorf("database connection is required")
+		return nil, ErrConnectionNotFound
 	}
 	var storage models.Storage
 	if err := app.DB().First(&storage, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrConnectionNotFound
+		}
 		return nil, err
 	}
 	if storage.Password != "" {
@@ -1108,7 +1163,7 @@ func libraryOutput(item *models.Library) output.DatabaseLibrary {
 	return output.DatabaseLibrary{
 		ID: item.ID, PID: item.PID, Name: item.Name, User: item.User,
 		PasswordConfigured: item.Password != "", Encoding: item.Encoding,
-		Capacity: item.Capacity, PAddr: item.PAddr, Type: item.Type,
+		Capacity: item.Capacity, CapacitySource: item.CapacitySource, PAddr: item.PAddr, Type: item.Type,
 		CreateTime: item.CreateTime,
 	}
 }

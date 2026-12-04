@@ -215,10 +215,10 @@ func (p *LibParam) Validate() error {
 		return fmt.Errorf("database connection is required")
 	}
 	if !databaseIdentifierPattern.MatchString(p.Name) {
-		return fmt.Errorf("database name must start with a letter and contain only letters, numbers, or underscores")
+		return fmt.Errorf("数据库名称必须以字母开头，仅允许字母、数字和下划线，不能包含连字符，最长 64 个字符")
 	}
 	if !databaseUserPattern.MatchString(p.Root) {
-		return fmt.Errorf("database username must start with a letter and contain only letters, numbers, or underscores")
+		return fmt.Errorf("数据库名称用于创建同名专用用户，最长 32 个字符")
 	}
 	if strings.TrimSpace(p.Password) != "" {
 		if err := validateDatabaseUserPassword(p.Password); err != nil {
@@ -228,7 +228,7 @@ func (p *LibParam) Validate() error {
 	switch p.Encoding {
 	case "", "utf8mb4", "utf8mb3", "utf8", "gbk", "big5":
 	default:
-		return fmt.Errorf("unsupported database encoding: %s", p.Encoding)
+		return fmt.Errorf("数据库编码仅支持 utf8mb4、utf8mb3、utf8、gbk 或 big5")
 	}
 	if p.Encoding == "" || p.Encoding == "utf8" {
 		p.Encoding = "utf8mb4"

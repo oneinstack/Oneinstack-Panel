@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	accessservice "oneinstack/internal/services/access"
+	storageservice "oneinstack/internal/services/storage"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,7 +37,8 @@ var (
 	// ErrExecutionNotRunning indicates that the persisted execution is terminal.
 	ErrExecutionNotRunning = errors.New("execution is no longer running")
 	// ErrExecutionNotActive indicates that this process cannot signal the execution.
-	ErrExecutionNotActive = errors.New("execution is not active in this panel process")
+	ErrExecutionNotActive  = errors.New("execution is not active in this panel process")
+	errTemplateUnavailable = errors.New("task template is unavailable")
 )
 
 var (
@@ -160,6 +164,9 @@ func (cs *CronService) validateJob(job *models.CronJob) error {
 		}
 		job.TemplateID = templateID
 		job.TemplateParams = parameters
+		if templateID == "database-backup" && job.RequestedBy <= 0 {
+			return errors.New("数据库备份任务缺少操作者，请重新保存计划任务")
+		}
 		job.Command = ""
 	default:
 		return errors.New("task type must be shell or template")
@@ -274,6 +281,7 @@ func (cs *CronService) UpdateJob(id uint, changes *models.CronJob) error {
 	existing.TaskType = changes.TaskType
 	existing.TemplateID = changes.TemplateID
 	existing.TemplateParams = changes.TemplateParams
+	existing.RequestedBy = changes.RequestedBy
 	existing.Schedule = changes.Schedule
 	existing.Description = changes.Description
 	existing.Enabled = changes.Enabled
@@ -535,34 +543,15 @@ func (cs *CronService) runReserved(
 	defer cancel()
 
 	output := &boundedWriter{limit: maxExecutionOutput}
-	command, commandErr := cs.executionCommand(job)
-	if commandErr != nil {
-		finished := time.Now().UTC()
-		execution.EndTime = finished
-		execution.DurationMs = finished.Sub(execution.StartTime).Milliseconds()
-		execution.Status = "failed"
-		execution.ErrorCode = "TEMPLATE_UNAVAILABLE"
-		execution.ExitCode = -1
-		execution.Output = commandErr.Error()
-		if err := cs.persistExecution(job.ID, execution); err != nil {
-			log.Printf("persist cron execution %d: %v", execution.ID, err)
-		}
-		cs.notifyFailure(job, execution)
-		return
+	var runErr error
+	if job.TaskType == TaskTypeTemplate && job.TemplateID == "database-backup" {
+		runErr = cs.runDatabaseBackup(ctx, job, output)
+	} else {
+		runErr = cs.runExternalCommand(ctx, job, execution, output)
 	}
-	command.Dir = taskWorkingDirectory()
-	command.Env = []string{
-		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-		"HOME=/root",
-		"LANG=C.UTF-8",
-		fmt.Sprintf("ONEINSTACK_CRON_JOB_ID=%d", job.ID),
-		fmt.Sprintf("ONEINSTACK_CRON_EXECUTION_ID=%d", execution.ID),
+	if runErr != nil {
+		fmt.Fprintln(output, runErr)
 	}
-	command.Stdout = output
-	command.Stderr = output
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
-	runErr := runCommandWithContext(ctx, command)
 	finished := time.Now().UTC()
 	execution.EndTime = finished
 	execution.DurationMs = finished.Sub(execution.StartTime).Milliseconds()
@@ -583,6 +572,10 @@ func (cs *CronService) runReserved(
 		if execution.ErrorCode == "" {
 			execution.ErrorCode = "TASK_CANCELED"
 		}
+		execution.ExitCode = -1
+	case errors.Is(runErr, errTemplateUnavailable):
+		execution.Status = "failed"
+		execution.ErrorCode = "TEMPLATE_UNAVAILABLE"
 		execution.ExitCode = -1
 	case runErr != nil:
 		execution.Status = "failed"
@@ -843,3 +836,71 @@ func sanitizeExecutionOutput(output string) string {
 }
 
 var _ io.Writer = (*boundedWriter)(nil)
+
+func (cs *CronService) runExternalCommand(ctx context.Context, job *models.CronJob, execution *models.JobExecution, output io.Writer) error {
+	command, err := cs.executionCommand(job)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errTemplateUnavailable, err)
+	}
+	command.Dir = taskWorkingDirectory()
+	command.Env = []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/mysql/bin:/usr/local/mariadb/bin:/usr/local/redis/bin:/usr/local/redis/src",
+		"HOME=/root", "LANG=C.UTF-8",
+		fmt.Sprintf("ONEINSTACK_CRON_JOB_ID=%d", job.ID),
+		fmt.Sprintf("ONEINSTACK_CRON_EXECUTION_ID=%d", execution.ID),
+	}
+	command.Stdout = output
+	command.Stderr = output
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return runCommandWithContext(ctx, command)
+}
+
+func (cs *CronService) runDatabaseBackup(ctx context.Context, job *models.CronJob, output io.Writer) error {
+	if job.RequestedBy <= 0 {
+		return errors.New("数据库备份任务缺少操作者，请重新保存计划任务")
+	}
+	access, err := accessservice.NewService(app.DB()).LoadUserPermissions(job.RequestedBy)
+	if err != nil {
+		return err
+	}
+	if !access.HasPermission(accessservice.PermissionDatabaseWrite) || !access.HasPermission(accessservice.PermissionCronWrite) {
+		return errors.New("数据库备份任务操作者已无执行权限")
+	}
+	id, err := strconv.ParseInt(job.TemplateParams["libraryId"], 10, 64)
+	if err != nil || id <= 0 {
+		return errors.New("请选择有效的 MySQL 数据库")
+	}
+	manager, err := storageservice.DatabaseTaskManager()
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	task, err := manager.SubmitBackup(id, job.RequestedBy)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(output, "Database backup task: %s\n", task.ID)
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			_, _ = manager.Cancel(task.ID)
+			return ctx.Err()
+		case <-ticker.C:
+			current, err := manager.GetTask(task.ID)
+			if err != nil {
+				return err
+			}
+			if current.Status == models.DatabaseTaskStatusSucceeded {
+				fmt.Fprintf(output, "Backup completed: %s\n", current.ID)
+				return nil
+			}
+			if models.IsDatabaseTaskTerminal(current.Status) {
+				return fmt.Errorf("database backup task %s ended with status %s", current.ID, current.Status)
+			}
+		}
+	}
+}

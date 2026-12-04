@@ -8,6 +8,7 @@ import (
 
 type CronJob struct {
 	ID                uint              `gorm:"primaryKey" json:"id"`
+	RequestedBy       int64             `gorm:"not null;default:0" json:"requested_by"`
 	Name              string            `gorm:"type:varchar(255)" json:"name"`
 	Command           string            `gorm:"type:text;" json:"command"`
 	TaskType          string            `gorm:"type:varchar(16);not null;default:shell;index" json:"task_type"`

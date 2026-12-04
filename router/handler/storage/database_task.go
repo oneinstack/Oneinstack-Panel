@@ -2,14 +2,10 @@ package storage
 
 import (
 	"context"
-	"errors"
 	"mime"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 
 	"oneinstack/app"
 	"oneinstack/core"
@@ -22,7 +18,6 @@ import (
 	"oneinstack/router/middleware"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 const ApprovalActionDatabaseRestore = "database.restore"
@@ -33,40 +28,8 @@ type RestoreApprovalPayload struct {
 	ConfirmName string `json:"confirmName"`
 }
 
-var (
-	databaseTaskManagerMu sync.Mutex
-	databaseTaskManagerDB *gorm.DB
-	databaseTaskManager   *databasetask.Manager
-)
-
 func getDatabaseTaskManager() (*databasetask.Manager, error) {
-	databaseTaskManagerMu.Lock()
-	defer databaseTaskManagerMu.Unlock()
-	database := app.DB()
-	if database == nil {
-		return nil, errors.New("database is not initialized")
-	}
-	if databaseTaskManager == nil || databaseTaskManagerDB != database {
-		backupRoot := strings.TrimSpace(os.Getenv("ONEINSTACK_DATABASE_BACKUP_DIR"))
-		if backupRoot == "" {
-			backupRoot = filepath.Join(app.GetBasePath(), "backups", "database")
-		}
-		logRoot := strings.TrimSpace(os.Getenv("ONEINSTACK_DATABASE_TASK_LOG_DIR"))
-		if logRoot == "" {
-			logRoot = filepath.Join(app.GetBasePath(), "logs", "database")
-		}
-		databaseTaskManager = databasetask.NewManager(
-			database,
-			backupRoot,
-			logRoot,
-			storageService.NewMySQLDatabaseOperator(),
-		)
-		databaseTaskManagerDB = database
-	}
-	if err := databaseTaskManager.Start(); err != nil {
-		return nil, err
-	}
-	return databaseTaskManager, nil
+	return storageService.DatabaseTaskManager()
 }
 
 // DefaultDatabaseTaskManager initializes recovery at process startup.
@@ -115,6 +78,15 @@ func RestoreDatabaseBackup(c *gin.Context) {
 		return
 	}
 	userID, _ := middleware.AuthenticatedUserID(c)
+	backup, err := manager.GetBackup(req.BackupID)
+	if err != nil {
+		handleDatabaseTaskError(c, err, "数据库备份不存在")
+		return
+	}
+	if backup.LibraryID != library.ID || backup.DatabaseName != library.Name {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "当前仅支持恢复到原数据库；跨库导入请使用经过审核的迁移流程", "libraryId"))
+		return
+	}
 	if shouldRequestDatabaseApproval(c) {
 		validationContext, cancel := context.WithTimeout(c.Request.Context(), storageOperationTimeout)
 		validationErr := storageService.TestLibraryConnectionContext(validationContext, req.LibraryID)
@@ -396,11 +368,5 @@ func ExecuteRestoreApproval(payload RestoreApprovalPayload, requestedBy int64) (
 // Keep context imported in this package's public startup surface so callers
 // can shut the manager down without reaching into implementation details.
 func StopDatabaseTaskManager(ctx context.Context) error {
-	databaseTaskManagerMu.Lock()
-	manager := databaseTaskManager
-	databaseTaskManagerMu.Unlock()
-	if manager == nil {
-		return nil
-	}
-	return manager.Stop(ctx)
+	return storageService.StopDatabaseTaskManager(ctx)
 }
