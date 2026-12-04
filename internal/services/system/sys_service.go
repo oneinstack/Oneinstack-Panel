@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"oneinstack/app"
 	"oneinstack/core"
@@ -25,6 +26,7 @@ import (
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/mem"
 	"github.com/shirou/gopsutil/v4/net"
+	htmlparser "golang.org/x/net/html"
 	"gorm.io/gorm"
 )
 
@@ -547,7 +549,7 @@ func SystemInfo() (*output.PanelSettings, error) {
 			FirstJoin:  u.FirstJoin,
 			CreateTime: u.CreateTime,
 		},
-		Title: s.Title,
+		Title: NormalizePanelTitle(s.Title),
 	}
 	return info, nil
 }
@@ -624,8 +626,39 @@ func ResetPassword(userID int64, currentPassword, newPassword string) error {
 	})
 }
 
+// NormalizePanelTitle keeps aliases plain text in both browser titles and UI.
+// Existing stored markup is normalized on reads without rewriting history.
+func NormalizePanelTitle(title string) string {
+	tokenizer := htmlparser.NewTokenizer(strings.NewReader(title))
+	var text strings.Builder
+	skip := false
+	for {
+		switch tokenizer.Next() {
+		case htmlparser.ErrorToken:
+			if tokenizer.Err() == io.EOF {
+				return strings.TrimSpace(text.String())
+			}
+			return ""
+		case htmlparser.StartTagToken:
+			name, _ := tokenizer.TagName()
+			if string(name) == "script" || string(name) == "style" {
+				skip = true
+			}
+		case htmlparser.EndTagToken:
+			name, _ := tokenizer.TagName()
+			if string(name) == "script" || string(name) == "style" {
+				skip = false
+			}
+		case htmlparser.TextToken:
+			if !skip {
+				text.Write(tokenizer.Text())
+			}
+		}
+	}
+}
+
 func UpdateSystemTitle(title string) error {
-	title = strings.TrimSpace(title)
+	title = NormalizePanelTitle(title)
 	if title == "" {
 		return core.NewFieldError(core.ErrBadRequest, "面板别名不能为空", "title")
 	}
@@ -651,6 +684,7 @@ func GetInfo() (*models.System, error) {
 	if tx.Error != nil {
 		return nil, tx.Error
 	}
+	s.Title = NormalizePanelTitle(s.Title)
 	return &s, nil
 }
 

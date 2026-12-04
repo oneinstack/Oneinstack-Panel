@@ -295,7 +295,7 @@ func UpdateSystemTitle(c *gin.Context) {
 		core.HandleError(c, appErr)
 		return
 	}
-	core.HandleSuccess(c, nil)
+	core.HandleSuccess(c, publicBaseInfoResponse{Title: system.NormalizePanelTitle(param.Title)})
 }
 
 func GetInfo(c *gin.Context) {

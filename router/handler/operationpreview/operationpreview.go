@@ -468,6 +468,10 @@ func Preview(c *gin.Context) {
 		if handleWebsitePreviewError(c, operation, err) {
 			return
 		}
+		if operation == "panel.network" && errors.Is(err, systemservice.ErrNetworkConfigInvalid) && strings.Contains(err.Error(), "system.panelEntryPath") {
+			core.HandleError(c, core.NewFieldError(core.ErrInvalidParameter, "安全入口路径必须以 / 开头，后接 10–20 位大小写字母或数字；不能使用保留路径 /v1、/health 或 /favicon.ico", "panelEntryPath"))
+			return
+		}
 		if errors.Is(err, safeservice.ErrValidation) {
 			message := safeservice.ValidationMessage(err)
 			if message == "" {
