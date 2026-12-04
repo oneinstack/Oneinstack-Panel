@@ -1118,9 +1118,8 @@ func handleWebsitePreviewError(c *gin.Context, operation string, err error) bool
 			err.Error(),
 		))
 	case errors.Is(err, website.ErrWebsiteSettingsValidate):
-		detail := strings.TrimSpace(strings.TrimPrefix(
-			err.Error(), website.ErrWebsiteSettingsValidate.Error()+":",
-		))
+		_, detail, _ := strings.Cut(err.Error(), website.ErrWebsiteSettingsValidate.Error()+":")
+		detail = strings.TrimSpace(detail)
 		if detail == "" {
 			detail = "请检查网站设置字段后重试。"
 		}
@@ -1130,11 +1129,15 @@ func handleWebsitePreviewError(c *gin.Context, operation string, err error) bool
 			detail,
 		)
 		appErr.StableCode = "WEBSITE_SETTINGS_INVALID"
+		var fieldErr *website.WebsiteSettingsFieldError
+		if errors.As(err, &fieldErr) {
+			appErr.Field = fieldErr.Field
+			appErr.Detail = fieldErr.Error()
+		}
 		core.HandleError(c, appErr)
 	case errors.Is(err, website.ErrWebsiteParameterInvalid):
-		detail := strings.TrimSpace(strings.TrimPrefix(
-			err.Error(), website.ErrWebsiteParameterInvalid.Error()+":",
-		))
+		_, detail, _ := strings.Cut(err.Error(), website.ErrWebsiteParameterInvalid.Error()+":")
+		detail = strings.TrimSpace(detail)
 		if detail == "" {
 			detail = "请检查网站名称、域名、类型和相关参数后重试。"
 		}

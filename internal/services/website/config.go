@@ -403,7 +403,7 @@ func prepareWebsiteWithTLSAndSettings(
 
 	runtimeSettings, err := renderWebsiteSettings(input, rootDir, settings)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrWebsiteSettingsValidate, err)
+		return nil, fmt.Errorf("%w: %w", ErrWebsiteSettingsValidate, err)
 	}
 	if runtimeSettings.RootDir != "" {
 		rootDir = runtimeSettings.RootDir

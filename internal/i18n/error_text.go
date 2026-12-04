@@ -933,6 +933,12 @@ var englishTerms = map[string]string{
 }
 
 var englishErrorTexts = map[string]string{
+	"根路径 / 由网站类型管理，不能在附加路径规则中覆盖；整站反代请创建反向代理类型的网站": "The root path / is managed by the website type and cannot be overridden by additional path rules. For a whole-site proxy, create a Proxy website.",
+	"站点路径必须以 / 开头，例如 /app，且不能包含空白、越界或配置控制字符":      "The path must start with /, for example /app, and cannot contain whitespace, traversal or configuration control characters.",
+	"不能覆盖 ACME 证书验证路径":                                           "The ACME certificate validation path cannot be overridden.",
+	"反向代理目标必须包含 http:// 或 https:// 和主机，例如 http://127.0.0.1:9000": "The proxy target must include http:// or https:// and a host, for example http://127.0.0.1:9000.",
+	"反向代理目标包含不安全字符":                                              "The proxy target contains unsafe characters. Remove whitespace and configuration control characters.",
+	"反向代理 Host 必须是域名、IP、$host 或 $http_host":                      "The proxy Host must be a domain, IP, $host or $http_host.",
 	"Redis 安全升级未完成，请选择已发布的 7.4.12+（7.4.x）或 8.12.x；现有 7.4 默认保持同分支，8.4 已停止维护，其数据不可降级至 7.4":             "Redis security remediation is incomplete. Select a published Redis 7.4.12+ in 7.4.x or Redis 8.12.x. Keep installed 7.4 on its branch by default. Redis 8.4 is end-of-life; never downgrade its data to 7.4.",
 	"Node.js 安全升级未完成，请选择已发布的 Node.js 22.23.5+（22.x 分支），并先升级至受支持系统；Node.js 16 已停止安全维护，CentOS 7 不支持新装": "Node.js security remediation is incomplete. Select a published Node.js 22.23.5+ package in the 22.x branch on a qualified OS. Node.js 16 is end-of-life; migrate CentOS 7 before installing.",
 	"Apache 安全升级未完成，请选择已发布的 Apache 2.4.71+ 组件包，并同步更新 nghttp2 和 APR-util 依赖":                          "Apache security remediation is incomplete. Select a published Apache 2.4.71+ component package with updated nghttp2 and APR-util dependencies.",

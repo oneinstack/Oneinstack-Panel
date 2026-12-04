@@ -42,6 +42,15 @@ type WebsiteProxyRule struct {
 	Enabled bool   `json:"enabled"`
 }
 
+// WebsiteSettingsFieldError identifies a structured setting rejected before publication.
+type WebsiteSettingsFieldError struct {
+	Field string
+	Err   error
+}
+
+func (err *WebsiteSettingsFieldError) Error() string { return err.Err.Error() }
+func (err *WebsiteSettingsFieldError) Unwrap() error { return err.Err }
+
 type WebsiteSettings struct {
 	RunningDirectory  string                    `json:"running_directory"`
 	DirectoryListing  bool                      `json:"directory_listing"`
@@ -1186,13 +1195,13 @@ func renderExtraLocations(rootDir string, settings WebsiteSettings) (string, err
 			"    location = %s {\n        return %d %s;\n    }", path, redirect.Status, target,
 		))
 	}
-	for _, proxy := range settings.ProxyRules {
+	for index, proxy := range settings.ProxyRules {
 		if !proxy.Enabled {
 			continue
 		}
 		path, err := validateLocationPath(proxy.Path)
 		if err != nil {
-			return "", fmt.Errorf("反向代理: %w", err)
+			return "", &WebsiteSettingsFieldError{Field: fmt.Sprintf("settings.proxy_rules[%d].path", index), Err: err}
 		}
 		if _, exists := seen[path]; exists {
 			return "", fmt.Errorf("路径 %s 被重复配置", path)
@@ -1207,7 +1216,7 @@ func renderExtraLocations(rootDir string, settings WebsiteSettings) (string, err
 		}
 		target, err := validateProxyTarget(proxy.Target)
 		if err != nil {
-			return "", err
+			return "", &WebsiteSettingsFieldError{Field: fmt.Sprintf("settings.proxy_rules[%d].target", index), Err: err}
 		}
 		host := strings.TrimSpace(proxy.Host)
 		if host == "" {
@@ -1215,7 +1224,7 @@ func renderExtraLocations(rootDir string, settings WebsiteSettings) (string, err
 		}
 		if host != "$host" && host != "$http_host" {
 			if _, err := validateDomainList(host); err != nil {
-				return "", errors.New("反向代理 Host 无效")
+				return "", &WebsiteSettingsFieldError{Field: fmt.Sprintf("settings.proxy_rules[%d].host", index), Err: errors.New("反向代理 Host 必须是域名、IP、$host 或 $http_host")}
 			}
 		}
 		blocks = append(blocks, fmt.Sprintf(
@@ -1295,9 +1304,12 @@ func validateDomainList(value string) ([]string, error) {
 
 func validateLocationPath(value string) (string, error) {
 	value = strings.TrimSpace(value)
-	if value == "" || !strings.HasPrefix(value, "/") || value == "/" ||
+	if value == "/" {
+		return "", errors.New("根路径 / 由网站类型管理，不能在附加路径规则中覆盖；整站反代请创建反向代理类型的网站")
+	}
+	if value == "" || !strings.HasPrefix(value, "/") ||
 		strings.Contains(value, "..") || strings.ContainsAny(value, "\r\n\t ;{}\"'$`?") {
-		return "", fmt.Errorf("站点路径 %q 无效，且不能覆盖根路径", value)
+		return "", errors.New("站点路径必须以 / 开头，例如 /app，且不能包含空白、越界或配置控制字符")
 	}
 	if value == "/.well-known" || strings.HasPrefix(value, "/.well-known/acme-challenge") {
 		return "", errors.New("不能覆盖 ACME 证书验证路径")
@@ -1324,7 +1336,7 @@ func validateProxyTarget(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	parsed, err := url.Parse(value)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
-		return "", errors.New("反向代理目标必须是 HTTP/HTTPS 地址")
+		return "", errors.New("反向代理目标必须包含 http:// 或 https:// 和主机，例如 http://127.0.0.1:9000")
 	}
 	if strings.ContainsAny(value, "\r\n\t ;{}\"'`$") {
 		return "", errors.New("反向代理目标包含不安全字符")
