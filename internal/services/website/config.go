@@ -1501,11 +1501,22 @@ func reloadNginxPublisher(ctx context.Context, publisher *Publisher) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Use the running master's PID even for legacy or externally started Nginx.
+	// A systemd unit's state alone cannot prove that the configuration is live.
 	if publisher.ServiceName != "" && !publisher.serviceActive(ctx) {
-		if err := ctx.Err(); err != nil {
-			return err
+		prefix := filepath.Dir(filepath.Dir(publisher.NginxBinary))
+		config := filepath.Join(prefix, "conf")
+		if publisher.MainConfigPath != "" {
+			config = filepath.Dir(publisher.MainConfigPath)
 		}
-		return nil
+		candidate := webServerCandidate{Component: publisher.Engine, Binary: publisher.NginxBinary, Prefix: prefix, Config: config}
+		if !webServerIsRunning(candidate, runningExecutableSet()) {
+			// Preserve configuration edits while the server is actually stopped.
+			return ctx.Err()
+		}
 	}
 	return publisher.runNginx(ctx, "-s", "reload")
 }

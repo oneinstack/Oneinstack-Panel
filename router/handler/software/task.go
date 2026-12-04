@@ -310,8 +310,14 @@ func restoreManagedWebsiteConfigs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = service.RestoreMissingManagedConfigs(ctx)
-	return err
+	count, err := service.RestoreMissingManagedConfigs(ctx)
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return service.ReloadManagedConfiguration(ctx)
+	}
+	return nil
 }
 
 func isManagedWebServerKey(key string) bool {

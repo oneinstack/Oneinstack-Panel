@@ -1362,3 +1362,16 @@ func splitSettingLines(value string) []string {
 	}
 	return result
 }
+
+// ReloadManagedConfiguration is used by the component task after installation.
+// DefaultService may have just added the managed include to the main config;
+// existing vhosts still need a reload even when no vhost file was missing.
+func (service *Service) ReloadManagedConfiguration(ctx context.Context) error {
+	if err := service.validate(); err != nil {
+		return err
+	}
+	if err := service.Publisher.runEngine(ctx, "validate"); err != nil {
+		return err
+	}
+	return service.Publisher.runEngine(ctx, "reload")
+}
