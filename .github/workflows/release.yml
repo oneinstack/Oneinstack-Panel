@@ -14,7 +14,7 @@ jobs:
     name: Verify release source
     runs-on: ubuntu-latest
     env:
-      ONEINSTACK_BASE_PATH: ${{ runner.temp }}/one-panel-test-runtime
+      ONEINSTACK_BASE_PATH: /tmp/oneinstack-panel-test-runtime
     steps:
       - name: Check out source
         uses: actions/checkout@v6
