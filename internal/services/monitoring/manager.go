@@ -13,6 +13,7 @@ import (
 	"oneinstack/internal/models"
 
 	"github.com/robfig/cron/v3"
+	"github.com/shirou/gopsutil/v4/disk"
 	"gorm.io/gorm"
 )
 
@@ -134,6 +135,9 @@ type DeliveryPage struct {
 }
 
 type Summary struct {
+	CurrentDisk         *disk.UsageStat      `json:"currentDisk,omitempty"`
+	DiskCheckedAt       *time.Time           `json:"diskCheckedAt,omitempty"`
+	DiskError           string               `json:"diskError,omitempty"`
 	Latest              *models.MetricSample `json:"latest,omitempty"`
 	RuleCount           int64                `json:"ruleCount"`
 	EnabledRules        int64                `json:"enabledRules"`
@@ -787,6 +791,16 @@ func (manager *Manager) Deliveries(page, pageSize int, status string) (*Delivery
 
 func (manager *Manager) Summary() (*Summary, error) {
 	summary := &Summary{}
+	// History is sampled on a schedule; the capacity card must reflect the
+	// current filesystem, as /sys/info does, rather than an old metric sample.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if usage, err := disk.UsageWithContext(ctx, "/"); err == nil && usage != nil {
+		now := manager.now().UTC()
+		summary.CurrentDisk, summary.DiskCheckedAt = usage, &now
+	} else {
+		summary.DiskError = "Root filesystem usage is currently unavailable"
+	}
 	var latest models.MetricSample
 	if err := manager.db.Order("captured_at DESC").Order("id DESC").First(&latest).Error; err == nil {
 		summary.Latest = &latest

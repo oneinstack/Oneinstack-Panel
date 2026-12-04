@@ -8,6 +8,7 @@ import (
 	"log"
 	accessservice "oneinstack/internal/services/access"
 	storageservice "oneinstack/internal/services/storage"
+	"oneinstack/internal/services/websitetask"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -164,7 +165,7 @@ func (cs *CronService) validateJob(job *models.CronJob) error {
 		}
 		job.TemplateID = templateID
 		job.TemplateParams = parameters
-		if templateID == "database-backup" && job.RequestedBy <= 0 {
+		if (templateID == "database-backup" || templateID == "website-backup") && job.RequestedBy <= 0 {
 			return errors.New("数据库备份任务缺少操作者，请重新保存计划任务")
 		}
 		job.Command = ""
@@ -546,6 +547,8 @@ func (cs *CronService) runReserved(
 	var runErr error
 	if job.TaskType == TaskTypeTemplate && job.TemplateID == "database-backup" {
 		runErr = cs.runDatabaseBackup(ctx, job, output)
+	} else if job.TaskType == TaskTypeTemplate && job.TemplateID == "website-backup" {
+		runErr = cs.runWebsiteBackup(ctx, job, output)
 	} else {
 		runErr = cs.runExternalCommand(ctx, job, execution, output)
 	}
@@ -900,6 +903,56 @@ func (cs *CronService) runDatabaseBackup(ctx context.Context, job *models.CronJo
 			}
 			if models.IsDatabaseTaskTerminal(current.Status) {
 				return fmt.Errorf("database backup task %s ended with status %s", current.ID, current.Status)
+			}
+		}
+	}
+}
+
+func (cs *CronService) runWebsiteBackup(ctx context.Context, job *models.CronJob, output io.Writer) error {
+	if job.RequestedBy <= 0 {
+		return errors.New("网站备份计划任务缺少操作者，请重新保存")
+	}
+	access, err := accessservice.NewService(app.DB()).LoadUserPermissions(job.RequestedBy)
+	if err != nil {
+		return err
+	}
+	if !access.HasPermission(accessservice.PermissionWebsiteWrite) || !access.HasPermission(accessservice.PermissionCronWrite) {
+		return errors.New("网站备份任务操作者已无执行权限")
+	}
+	id, err := strconv.ParseInt(job.TemplateParams["websiteId"], 10, 64)
+	if err != nil || id <= 0 {
+		return errors.New("请选择有效的网站")
+	}
+	manager, err := websitetask.Default()
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	task, err := manager.SubmitBackup(id, 0, job.RequestedBy)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(output, "Website backup task: %s\n", task.ID)
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			_, _ = manager.Cancel(task.ID)
+			return ctx.Err()
+		case <-ticker.C:
+			current, err := manager.GetTask(task.ID)
+			if err != nil {
+				return err
+			}
+			if current.Status == models.WebsiteTaskStatusSucceeded {
+				fmt.Fprintf(output, "Website backup completed: %s\n", current.ResultBackupID)
+				return nil
+			}
+			if models.IsWebsiteTaskTerminal(current.Status) {
+				return fmt.Errorf("website backup task %s ended with status %s: %s", current.ID, current.Status, current.ErrorMessage)
 			}
 		}
 	}

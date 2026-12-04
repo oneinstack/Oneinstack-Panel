@@ -112,6 +112,13 @@ func AddCron(c *gin.Context) {
 			return
 		}
 	}
+	if strings.EqualFold(strings.TrimSpace(param.TemplateID), "website-backup") {
+		access, ok := middleware.UserAccess(c)
+		if !ok || !access.HasPermission(accessservice.PermissionWebsiteWrite) {
+			core.HandleError(c, core.NewError(core.ErrForbidden, "无权创建网站备份任务"))
+			return
+		}
+	}
 	if taskType == cron.TaskTypeShell && !param.ConfirmUnsafeShell {
 		core.HandleError(c, core.NewError(
 			core.ErrBadRequest,
@@ -164,6 +171,13 @@ func UpdateCron(c *gin.Context) {
 		access, ok := middleware.UserAccess(c)
 		if !ok || !access.HasPermission(accessservice.PermissionDatabaseWrite) {
 			core.HandleError(c, core.NewError(core.ErrForbidden, "无权创建数据库备份任务"))
+			return
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(param.TemplateID), "website-backup") {
+		access, ok := middleware.UserAccess(c)
+		if !ok || !access.HasPermission(accessservice.PermissionWebsiteWrite) {
+			core.HandleError(c, core.NewError(core.ErrForbidden, "无权创建网站备份任务"))
 			return
 		}
 	}
@@ -321,6 +335,9 @@ func ListTemplates(c *gin.Context) {
 		if template.ID == "database-backup" && (access == nil || !access.HasPermission(accessservice.PermissionDatabaseWrite)) {
 			continue
 		}
+		if template.ID == "website-backup" && (access == nil || !access.HasPermission(accessservice.PermissionWebsiteWrite)) {
+			continue
+		}
 		filtered = append(filtered, template)
 	}
 	templates = filtered
@@ -469,17 +486,22 @@ func cronRequestedBy(c *gin.Context) int64 {
 
 func authorizeDatabaseBackupSchedules(c *gin.Context, ids []int) bool {
 	access, _ := middleware.UserAccess(c)
-	if access != nil && access.HasPermission(accessservice.PermissionDatabaseWrite) {
-		return true
-	}
-	var count int64
-	if err := app.DB().Model(&models.CronJob{}).Where("id IN ? AND template_id = ?", ids, "database-backup").Count(&count).Error; err != nil {
-		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取计划任务失败"))
-		return false
-	}
-	if count > 0 {
-		core.HandleError(c, core.NewError(core.ErrForbidden, "无权执行数据库备份任务"))
-		return false
+	for _, requirement := range []struct{ template, permission, message string }{
+		{"database-backup", accessservice.PermissionDatabaseWrite, "无权执行数据库备份任务"},
+		{"website-backup", accessservice.PermissionWebsiteWrite, "无权执行网站备份任务"},
+	} {
+		if access != nil && access.HasPermission(requirement.permission) {
+			continue
+		}
+		var count int64
+		if err := app.DB().Model(&models.CronJob{}).Where("id IN ? AND template_id = ?", ids, requirement.template).Count(&count).Error; err != nil {
+			core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取计划任务失败"))
+			return false
+		}
+		if count > 0 {
+			core.HandleError(c, core.NewError(core.ErrForbidden, requirement.message))
+			return false
+		}
 	}
 	return true
 }

@@ -50,6 +50,30 @@ var supportedServices = []string{
 }
 
 var templateRegistry = map[string]templateSpec{
+	"website-backup": {
+		definition: TemplateDefinition{
+			ID: "website-backup", Name: "网站整站备份",
+			Description: "通过网站任务引擎备份文件和配置；使用面板受管备份目录及全局保留天数，不填写 Shell 或密码。",
+			Parameters:  []TemplateParameter{{Name: "websiteId", Label: "网站 ID", Type: "text", Required: true, Description: "选择需要备份的网站，不包含关联数据库；数据库请另外配置数据库备份模板。"}},
+		},
+		validate: func(parameters map[string]string) (map[string]string, error) {
+			if err := requireOnlyParameters(parameters, "websiteId"); err != nil {
+				return nil, err
+			}
+			id, err := strconv.ParseInt(strings.TrimSpace(parameters["websiteId"]), 10, 64)
+			if err != nil || id <= 0 {
+				return nil, errors.New("请选择有效的网站")
+			}
+			var site models.Website
+			if err := app.DB().First(&site, id).Error; err != nil {
+				return nil, errors.New("请选择已存在的网站")
+			}
+			if site.Origin == models.SoftwareOriginOneinstackScript {
+				return nil, errors.New("接管站点不支持整站备份模板，请使用受管站点")
+			}
+			return map[string]string{"websiteId": strconv.FormatInt(id, 10)}, nil
+		},
+	},
 	"database-backup": {
 		definition: TemplateDefinition{
 			ID: "database-backup", Name: "MySQL 数据库备份",
