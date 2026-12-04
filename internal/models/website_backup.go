@@ -42,6 +42,7 @@ type WebsiteTask struct {
 	ExpectedRevision string     `json:"-" gorm:"size:64"`
 	AllowMissingRoot bool       `json:"allowMissingRoot" gorm:"not null;default:false"`
 	DeleteFiles      bool       `json:"deleteFiles" gorm:"not null;default:false"`
+	DeleteBackups    bool       `json:"deleteBackups" gorm:"not null;default:false"`
 	Status           string     `json:"status" gorm:"size:32;not null;index:idx_website_task_status_created"`
 	Progress         int        `json:"progress" gorm:"not null;default:0"`
 	Message          string     `json:"message" gorm:"size:512"`

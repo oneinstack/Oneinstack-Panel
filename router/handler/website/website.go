@@ -163,7 +163,7 @@ func Delete(c *gin.Context) {
 		approval, reused, err := createOrReuseWebsiteApproval(c, ApprovalActionWebsiteDelete, request.ConfirmName, strconv.FormatInt(request.ID, 10), DeleteApprovalPayload{
 			ID:          request.ID,
 			DatabaseID:  request.DatabaseID,
-			DeleteFiles: request.DeleteFiles, AllowMissingRoot: request.AllowMissingRoot,
+			DeleteFiles: request.DeleteFiles, DeleteBackups: request.DeleteBackups, AllowMissingRoot: request.AllowMissingRoot,
 			ConfirmName: request.ConfirmName,
 		})
 		if err != nil {
@@ -186,7 +186,7 @@ func Delete(c *gin.Context) {
 	}
 	userID, _ := middleware.AuthenticatedUserID(c)
 	task, err := manager.SubmitDeleteWithOptions(websitetask.Request{
-		WebsiteID: request.ID, DatabaseID: request.DatabaseID, DeleteFiles: request.DeleteFiles,
+		WebsiteID: request.ID, DatabaseID: request.DatabaseID, DeleteFiles: request.DeleteFiles, DeleteBackups: request.DeleteBackups,
 		ConfirmName: request.ConfirmName, AllowMissingRoot: request.AllowMissingRoot,
 	}, userID)
 	if err != nil {

@@ -41,6 +41,7 @@ type WebsiteDeleteParam struct {
 	DatabaseID       int64  `json:"databaseId"`
 	AllowMissingRoot bool   `json:"allowMissingRoot"`
 	DeleteFiles      bool   `json:"deleteFiles"`
+	DeleteBackups    bool   `json:"deleteBackups"`
 	ConfirmName      string `json:"confirmName"`
 }
 

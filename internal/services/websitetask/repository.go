@@ -201,6 +201,10 @@ func (m *Manager) DeleteBackup(backupID string) error {
 	}
 	m.backupMu.Lock()
 	defer m.backupMu.Unlock()
+	return m.deleteBackupLocked(backupID)
+}
+
+func (m *Manager) deleteBackupLocked(backupID string) error {
 	backup, err := m.GetBackup(strings.TrimSpace(backupID))
 	if err != nil {
 		return err
@@ -209,11 +213,11 @@ func (m *Manager) DeleteBackup(backupID string) error {
 	if err != nil {
 		return err
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
+	info, statErr := os.Lstat(path)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
-	if !info.Mode().IsRegular() {
+	if statErr == nil && !info.Mode().IsRegular() {
 		return errors.New("website backup is not a regular file")
 	}
 	var active int64
@@ -227,16 +231,27 @@ func (m *Manager) DeleteBackup(backupID string) error {
 		return errors.New("website backup is used by an active website task")
 	}
 	tombstone := path + ".deleting"
-	if err := os.Rename(path, tombstone); err != nil {
-		return fmt.Errorf("prepare website backup deletion: %w", err)
+	staged := statErr == nil
+	if _, err := os.Lstat(tombstone); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("website backup has pending deletion recovery data")
+	}
+	if staged {
+		if err := os.Rename(path, tombstone); err != nil {
+			return fmt.Errorf("prepare website backup deletion: %w", err)
+		}
 	}
 	if err := m.db.Delete(&models.WebsiteBackup{}, "id = ?", backup.ID).Error; err != nil {
-		_ = os.Rename(tombstone, path)
+		if staged {
+			return errors.Join(err, os.Rename(tombstone, path))
+		}
 		return err
 	}
-	if err := os.Remove(tombstone); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if staged {
+		if err := os.Remove(tombstone); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
+	_ = os.Remove(filepath.Dir(path)) // Only empty per-site directories.
 	return nil
 }
 

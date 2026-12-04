@@ -1098,6 +1098,17 @@ func (service *Service) deleteFromSnapshot(ctx context.Context, id int64, delete
 		tombstone string
 	}
 	staged := make([]stagedDirectory, 0, 2)
+	tombstoneRoots := map[string]bool{
+		filepath.Join(service.WebRoot, ".oneinstack-delete"): true,
+		filepath.Join(certificateRoot, ".oneinstack-delete"): true,
+	}
+	defer func() {
+		for root := range tombstoneRoots {
+			if info, err := os.Lstat(root); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+				_ = os.Remove(root) // Keep nonempty recovery data on failed rollback.
+			}
+		}
+	}()
 	stage := func(base, path string) error {
 		info, statErr := os.Lstat(path)
 		if errors.Is(statErr, os.ErrNotExist) {
@@ -1109,10 +1120,11 @@ func (service *Service) deleteFromSnapshot(ctx context.Context, id int64, delete
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("refuse to delete unmanaged directory %s", path)
 		}
-		tombstoneRoot := filepath.Join(filepath.Clean(base), ".oneinstack-delete")
-		if err := os.MkdirAll(tombstoneRoot, 0700); err != nil {
+		tombstoneRoot := filepath.Join(filepath.Clean(base), ".oneinstack-delete-"+uuid.NewString())
+		if err := os.Mkdir(tombstoneRoot, 0700); err != nil {
 			return err
 		}
+		tombstoneRoots[tombstoneRoot] = true
 		if _, err := validateManagedPath(base, tombstoneRoot); err != nil {
 			return err
 		}

@@ -33,6 +33,28 @@ const (
 	taskWatchdogInterval = 10 * time.Second
 )
 
+var defaultFactory struct {
+	sync.RWMutex
+	get func() (*Manager, error)
+}
+
+// ConfigureDefaultFactory shares the HTTP/CLI task manager with scheduled work.
+func ConfigureDefaultFactory(get func() (*Manager, error)) {
+	defaultFactory.Lock()
+	defer defaultFactory.Unlock()
+	defaultFactory.get = get
+}
+
+func Default() (*Manager, error) {
+	defaultFactory.RLock()
+	get := defaultFactory.get
+	defaultFactory.RUnlock()
+	if get == nil {
+		return nil, errors.New("website task manager is unavailable")
+	}
+	return get()
+}
+
 type DatabaseOperator interface {
 	Backup(
 		context.Context,
@@ -57,6 +79,7 @@ type Request struct {
 	DatabaseID       int64
 	AllowMissingRoot bool
 	DeleteFiles      bool
+	DeleteBackups    bool
 	ConfirmName      string
 	SettingsPayload  string
 	ExpectedRevision string
@@ -223,6 +246,10 @@ func (m *Manager) submit(request Request, requestedBy int64) (*models.WebsiteTas
 	if requestedBy <= 0 {
 		return nil, errors.New("authenticated user is required")
 	}
+	if request.Operation == models.WebsiteTaskOperationRestore {
+		m.backupMu.Lock()
+		defer m.backupMu.Unlock()
+	}
 	var site *models.Website
 	var sourceBackup *models.WebsiteBackup
 	var err error
@@ -306,7 +333,7 @@ func (m *Manager) submit(request Request, requestedBy int64) (*models.WebsiteTas
 		ID: taskID, Operation: request.Operation,
 		WebsiteID: request.WebsiteID, WebsiteName: websiteName,
 		DatabaseID: request.DatabaseID, DatabaseName: databaseName,
-		SourceBackupID: request.BackupID, DeleteFiles: request.DeleteFiles, AllowMissingRoot: request.AllowMissingRoot,
+		SourceBackupID: request.BackupID, DeleteFiles: request.DeleteFiles, DeleteBackups: request.DeleteBackups, AllowMissingRoot: request.AllowMissingRoot,
 		SettingsPayload: request.SettingsPayload, ExpectedRevision: request.ExpectedRevision,
 		Status: models.WebsiteTaskStatusQueued, Progress: 0,
 		Message: "网站任务已进入队列", RequestedBy: requestedBy,
@@ -646,6 +673,17 @@ func (m *Manager) runDelete(
 	if err != nil {
 		return err
 	}
+	if task.DeleteBackups {
+		var obsolete []models.WebsiteBackup
+		if err := m.db.Where("website_id = ? AND id <> ?", task.WebsiteID, backup.ID).Find(&obsolete).Error; err != nil {
+			return err
+		}
+		for _, old := range obsolete {
+			if err := m.deleteBackupLocked(old.ID); err != nil {
+				return fmt.Errorf("website deleted; old backup cleanup incomplete: %w", err)
+			}
+		}
+	}
 	report(99, "网站已安全删除，删除前快照已保留")
 	return nil
 }
@@ -655,7 +693,7 @@ func (m *Manager) runRestore(
 	task *models.WebsiteTask,
 	log io.Writer,
 	report databasetask.ProgressReporter,
-) error {
+) (resultErr error) {
 	source, sourcePath, err := m.verifiedBackup(task.SourceBackupID)
 	if err != nil {
 		return fmt.Errorf("verify website backup: %w", err)
@@ -663,18 +701,27 @@ func (m *Manager) runRestore(
 	if source.WebsiteID != task.WebsiteID || source.WebsiteName != task.WebsiteName {
 		return errors.New("website backup metadata does not match task")
 	}
-	restoreParent := filepath.Join(m.sites.WebRoot, ".oneinstack-restore")
-	if err := os.MkdirAll(restoreParent, 0700); err != nil {
+	if err := ensureRealDirectory(m.sites.WebRoot); err != nil {
 		return err
 	}
-	if err := ensureRealDirectory(restoreParent); err != nil {
-		return err
-	}
-	restoreRoot := filepath.Join(restoreParent, task.ID)
+	// Per-task roots have no shared empty parent that another task can remove
+	// between its parent's creation and its own staging-directory creation.
+	restoreRoot := filepath.Join(m.sites.WebRoot, ".oneinstack-restore-"+task.ID)
 	if err := os.Mkdir(restoreRoot, 0700); err != nil {
 		return fmt.Errorf("create website restore staging directory: %w", err)
 	}
-	defer os.RemoveAll(restoreRoot)
+	defer func() {
+		legacy := filepath.Join(m.sites.WebRoot, ".oneinstack-restore")
+		if info, err := os.Lstat(legacy); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			_ = os.Remove(legacy)
+		}
+	}()
+	cleanupStaging := true
+	defer func() {
+		if cleanupStaging {
+			_ = os.RemoveAll(restoreRoot)
+		}
+	}()
 	report(5, "正在校验并解压网站备份")
 	extracted, err := extractArchive(ctx, sourcePath, restoreRoot, m.limits)
 	if err != nil {
@@ -686,6 +733,10 @@ func (m *Manager) runRestore(
 	}
 	if extracted.Manifest.RootMissing || source.RootMissing {
 		return errors.New("根目录缺失快照不含网站文件，不能按整站备份恢复")
+	}
+	if database := extracted.Manifest.Database; database != nil &&
+		(database.ID != task.DatabaseID || database.Name != task.DatabaseName) {
+		return errors.New("website database metadata does not match task")
 	}
 	if extracted.Manifest.Website.Origin == models.SoftwareOriginOneinstackScript {
 		if source.Source != models.WebsiteBackupSourcePreDelete {
@@ -699,6 +750,9 @@ func (m *Manager) runRestore(
 		}
 		report(99, "接管站点原配置已恢复，网站文件和关联数据库保持原状")
 		return nil
+	}
+	if err := m.sites.PrepareRestoreTree(ctx, &extracted.Manifest.Website, extracted.SiteRoot); err != nil {
+		return fmt.Errorf("restore preflight failed; existing website files unchanged: %w", err)
 	}
 	var previous *models.Website
 	var previousSettings *website.WebsiteSettings
@@ -737,22 +791,36 @@ func (m *Manager) runRestore(
 		restoreRoot,
 	)
 	if err != nil {
+		if _, statErr := os.Lstat(filepath.Join(restoreRoot, "previous")); statErr == nil {
+			cleanupStaging = false
+		}
 		return err
 	}
 	rollbackNeeded := true
 	defer func() {
 		if rollbackNeeded {
+			// Restore live files before the normal renderer checks runtime access.
+			// Never delete the only old tree when a rollback cannot finish.
+			if err := rollbackFiles(); err != nil {
+				cleanupStaging = false
+				resultErr = errors.Join(resultErr, fmt.Errorf("website file rollback failed; recovery files retained: %w", err))
+				return
+			}
+			rollbackCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
 			if previous != nil {
-				_ = m.sites.RestoreSnapshot(context.Background(), previous)
+				resultErr = errors.Join(resultErr, m.sites.RestoreSnapshot(rollbackCtx, previous))
 				if previousSettings != nil {
-					_, _ = m.sites.UpdateSettings(
-						context.Background(), previous.ID, *previousSettings,
+					_, err := m.sites.UpdateSettings(
+						rollbackCtx, previous.ID, *previousSettings,
 					)
+					resultErr = errors.Join(resultErr, err)
 				}
 			} else {
-				_ = m.sites.DeleteWithOptions(context.Background(), task.WebsiteID, false)
+				if _, err := m.sites.Get(task.WebsiteID); err == nil {
+					resultErr = errors.Join(resultErr, m.sites.DeleteWithOptions(rollbackCtx, task.WebsiteID, false))
+				}
 			}
-			_ = rollbackFiles()
 		}
 	}()
 	report(68, "正在重新生成并发布 Nginx 配置")
@@ -783,10 +851,11 @@ func (m *Manager) runRestore(
 			return fmt.Errorf("restore website database: %w", err)
 		}
 	}
-	if err := commitFiles(); err != nil {
-		return err
-	}
 	rollbackNeeded = false
+	if err := commitFiles(); err != nil {
+		cleanupStaging = false
+		return fmt.Errorf("website restored, but old file cleanup failed: %w", err)
+	}
 	report(99, "网站文件、配置和数据库恢复完成")
 	return nil
 }
@@ -820,7 +889,9 @@ func (m *Manager) replaceWebsiteFiles(
 	}
 	if err := os.Rename(stagedSiteRoot, target); err != nil {
 		if hadPrevious {
-			_ = os.Rename(previous, target)
+			if rollbackErr := os.Rename(previous, target); rollbackErr != nil {
+				return nil, nil, errors.Join(err, fmt.Errorf("restore original website directory failed: %w", rollbackErr))
+			}
 		}
 		return nil, nil, err
 	}
@@ -828,10 +899,12 @@ func (m *Manager) replaceWebsiteFiles(
 		var result error
 		failed := target + ".failed-" + uuid.NewString()
 		if err := os.Rename(target, failed); err != nil && !errors.Is(err, os.ErrNotExist) {
-			result = errors.Join(result, err)
+			return err
 		}
 		if hadPrevious {
-			result = errors.Join(result, os.Rename(previous, target))
+			if err := os.Rename(previous, target); err != nil {
+				return errors.Join(err, os.Rename(failed, target))
+			}
 		}
 		if err := os.RemoveAll(failed); err != nil {
 			result = errors.Join(result, err)

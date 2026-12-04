@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	osuser "os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 
+	"oneinstack/internal/models"
 	"oneinstack/internal/services/software"
 )
 
@@ -16,6 +18,46 @@ type websiteRootOwner struct {
 	uid    int
 	gid    int
 	groups []uint32
+}
+
+// PrepareRestoreTree checks the destination before any live files are moved.
+// Archives intentionally do not trust numeric owners from another host: use
+// the installed Web runtime identity for the private, newly extracted tree.
+func (service *Service) PrepareRestoreTree(ctx context.Context, site *models.Website, stagedRoot string) error {
+	if site == nil {
+		return fmt.Errorf("website snapshot is required")
+	}
+	target, err := service.ManagedRoot(site)
+	if err != nil || target == "" {
+		return err
+	}
+	owner, err := service.websiteRootOwner(ctx, site.Type)
+	if err != nil {
+		return err
+	}
+	if err := owner.checkAccess(ctx, filepath.Dir(target), "-x"); err != nil {
+		return err
+	}
+	if owner == nil {
+		return nil
+	}
+	return filepath.Walk(stagedRoot, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		return file.Chown(owner.uid, owner.gid)
+	})
 }
 
 // Use the installed component's configuration probe, including its actual

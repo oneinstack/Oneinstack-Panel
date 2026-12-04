@@ -30,6 +30,10 @@ var (
 	websiteTaskManager   *websitetask.Manager
 )
 
+func init() {
+	websitetask.ConfigureDefaultFactory(getWebsiteTaskManager)
+}
+
 func getWebsiteTaskManager() (*websitetask.Manager, error) {
 	websiteTaskManagerMu.Lock()
 	defer websiteTaskManagerMu.Unlock()

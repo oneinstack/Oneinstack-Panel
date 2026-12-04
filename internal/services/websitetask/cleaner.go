@@ -89,6 +89,8 @@ func (c *Cleaner) RunNow() (*CleanupResult, error) {
 	if err := c.manager.Start(); err != nil {
 		return nil, err
 	}
+	c.manager.backupMu.Lock()
+	defer c.manager.backupMu.Unlock()
 	cutoff := c.now().UTC().AddDate(0, 0, -c.retentionDays)
 	var backups []models.WebsiteBackup
 	if err := c.manager.db.Where("created_at < ?", cutoff).
@@ -100,7 +102,7 @@ func (c *Cleaner) RunNow() (*CleanupResult, error) {
 		backup := &backups[i]
 		var active int64
 		if err := c.manager.db.Model(&models.WebsiteTask{}).
-			Where("source_backup_id = ? AND status IN ?", backup.ID, models.ActiveWebsiteTaskStatuses()).
+			Where("(source_backup_id = ? OR result_backup_id = ? OR safety_backup_id = ?) AND status IN ?", backup.ID, backup.ID, backup.ID, models.ActiveWebsiteTaskStatuses()).
 			Count(&active).Error; err != nil {
 			return nil, err
 		}
@@ -111,21 +113,12 @@ func (c *Cleaner) RunNow() (*CleanupResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		info, err := os.Lstat(path)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-		case err != nil:
+		_, statErr := os.Lstat(path)
+		if err := c.manager.deleteBackupLocked(backup.ID); err != nil {
 			return nil, err
-		case !info.Mode().IsRegular():
-			return nil, errors.New("expired website backup is not a regular file")
-		default:
-			if err := os.Remove(path); err != nil {
-				return nil, err
-			}
-			result.FilesDeleted++
 		}
-		if err := c.manager.db.Delete(&models.WebsiteBackup{}, "id = ?", backup.ID).Error; err != nil {
-			return nil, err
+		if statErr == nil {
+			result.FilesDeleted++
 		}
 		result.BackupsDeleted++
 	}

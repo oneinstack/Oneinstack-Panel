@@ -28,6 +28,7 @@ type DeleteApprovalPayload struct {
 	DatabaseID       int64  `json:"databaseId"`
 	AllowMissingRoot bool   `json:"allowMissingRoot"`
 	DeleteFiles      bool   `json:"deleteFiles"`
+	DeleteBackups    bool   `json:"deleteBackups"`
 	ConfirmName      string `json:"confirmName"`
 }
 
@@ -123,7 +124,7 @@ func ExecuteDeleteApproval(payload DeleteApprovalPayload, requestedBy int64) (*m
 		return nil, err
 	}
 	return manager.SubmitDeleteWithOptions(websitetask.Request{
-		WebsiteID: payload.ID, DatabaseID: payload.DatabaseID, DeleteFiles: payload.DeleteFiles,
+		WebsiteID: payload.ID, DatabaseID: payload.DatabaseID, DeleteFiles: payload.DeleteFiles, DeleteBackups: payload.DeleteBackups,
 		ConfirmName: payload.ConfirmName, AllowMissingRoot: payload.AllowMissingRoot,
 	}, requestedBy)
 }

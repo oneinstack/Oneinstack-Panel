@@ -513,6 +513,19 @@ func extractArchive(
 	if err := validateArchiveLinks(ctx, manifest.Files); err != nil {
 		return nil, err
 	}
+	// Apply archive modes explicitly after extraction, outside Panel's umask.
+	// Symlinks are never followed when restoring metadata.
+	for _, entry := range manifest.Files {
+		if entry.Type == "symlink" {
+			continue
+		}
+		if err := os.Chmod(filepath.Join(siteRoot, entry.Path), os.FileMode(entry.Mode)&0777); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.Chmod(siteRoot, 0750); err != nil {
+		return nil, err
+	}
 	if manifest.Database != nil {
 		if manifest.Database.Entry != archiveDatabaseName {
 			return nil, errors.New("website backup database entry is invalid")
