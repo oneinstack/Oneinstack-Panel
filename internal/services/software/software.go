@@ -764,6 +764,7 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		hydrateFirewalldInstallation(&groupedResults[i])
 		normalizeExactVersionPresentation(&groupedResults[i])
 		normalizeNodeJSVersionPresentation(&groupedResults[i])
+		normalizeRedisVersionPresentation(&groupedResults[i])
 		normalizeSoftwareUpgrade(&groupedResults[i])
 		defaultVersion := strings.TrimSpace(groupedResults[i].RecommendedVersion)
 		if defaultVersion == "" && groupedResults[i].Installed {
@@ -922,8 +923,8 @@ func normalizeExactVersionPresentation(item *output.Software) {
 	}
 	key := strings.ToLower(strings.TrimSpace(item.Key))
 	component := strings.ToLower(strings.TrimSpace(item.Component))
-	if key != "nodejs" && key != "mongodb" && key != "mariadb" && key != "php" && key != "adminer" && key != "webserver" && key != "nginx" && key != "openresty" && key != "caddy" && key != "apache" &&
-		component != "nodejs" && component != "mongodb" && component != "mariadb" && component != "php" && component != "adminer" && component != "nginx" && component != "openresty" && component != "caddy" && component != "apache" {
+	if key != "redis" && key != "nodejs" && key != "mongodb" && key != "mariadb" && key != "php" && key != "adminer" && key != "webserver" && key != "nginx" && key != "openresty" && key != "caddy" && key != "apache" &&
+		component != "redis" && component != "nodejs" && component != "mongodb" && component != "mariadb" && component != "php" && component != "adminer" && component != "nginx" && component != "openresty" && component != "caddy" && component != "apache" {
 		return
 	}
 	options := make([]output.VersionOption, 0, len(item.VersionOptions))
@@ -1071,6 +1072,14 @@ func normalizeSoftwareUpgrade(item *output.Software) {
 			}
 			return
 		}
+	}
+	if strings.EqualFold(component, "redis") && strings.TrimSpace(item.RecommendedVersion) == "" {
+		item.IsUpdate = false
+		item.UpdateReason = ""
+		if item.HostInstallation != nil {
+			item.HostInstallation.RecommendedVersion = ""
+		}
+		return
 	}
 	recommendedVersion := strings.TrimSpace(item.RecommendedVersion)
 	softwareComparison := 0

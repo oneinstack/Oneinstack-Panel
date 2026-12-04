@@ -1381,16 +1381,34 @@
       {
         "version": "7.4.8",
         "channel": "stable",
-        "enabled": true,
-        "order": 10
+        "enabled": false,
+        "order": 40,
+        "recommended": false,
+        "releaseNotes": "历史版本仅保留维护元数据，因官方安全策略禁止新装；8.4 分支已 EOL，选择已验证的受维护分支。"
       },
       {
         "version": "8.4.0",
         "channel": "stable",
+        "enabled": false,
+        "recommended": false,
+        "order": 30,
+        "releaseNotes": "历史版本仅保留维护元数据，因官方安全策略禁止新装；8.4 分支已 EOL，选择已验证的受维护分支。"
+      },
+      {
+        "version": "7.4.12",
+        "channel": "stable",
+        "enabled": true,
+        "recommended": false,
+        "order": 20,
+        "releaseNotes": "Redis 7.4 延长维护分支官方安全补丁；现有 7.4 保持同分支升级，保留数据、ACL 和配置。"
+      },
+      {
+        "version": "8.12.0",
+        "channel": "stable",
         "enabled": true,
         "recommended": true,
         "order": 10,
-        "releaseNotes": "基于固定 OneinStack 上游提交生成的稳定版组件。"
+        "releaseNotes": "Redis 8 受维护稳定分支，提供核心数据结构及 TLS；8.4 数据只允许前向升级，升级前创建可恢复快照；要求 Panel v1.2.38+。"
       }
     ],
     "parameters": [
@@ -1399,8 +1417,8 @@
         "name": "Redis 版本",
         "type": "input",
         "required": true,
-        "placeholder": "8.4.0",
-        "default": "8.4.0"
+        "placeholder": "8.12.0",
+        "default": "8.12.0"
       },
       {
         "key": "install-dir",
