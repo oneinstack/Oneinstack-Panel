@@ -26,7 +26,7 @@ component_version() {
     nginx) printf '%s' "1.28.2" ;;
     mysql) printf '%s' "8.0.45" ;;
     php) printf '%s' "8.3.37" ;;
-    redis) printf '%s' "7.4.8" ;;
+    redis) printf '%s' "7.4.12" ;;
     *) return 1 ;;
   esac
 }
@@ -111,12 +111,12 @@ run_validated_common() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"MYSQL_PASSWORD"* ]]
 
-  run env SOFTWARE_VERSION="7.4.8" REDIS_PORT="0" \
+  run env SOFTWARE_VERSION="$(component_version redis)" REDIS_PORT="0" \
     bash -euc 'source "$1"; validate_inputs' _ "${redis_common}"
   [ "$status" -ne 0 ]
   [[ "$output" == *"Invalid REDIS_PORT"* ]]
 
-  run env SOFTWARE_VERSION="7.4.8" REDIS_PASSWORD='bad password;rm' \
+  run env SOFTWARE_VERSION="$(component_version redis)" REDIS_PASSWORD='bad password;rm' \
     bash -euc 'source "$1"; validate_inputs' _ "${redis_common}"
   [ "$status" -ne 0 ]
   [[ "$output" == *"REDIS_PASSWORD"* ]]
@@ -124,11 +124,28 @@ run_validated_common() {
 
 @test "precheck emits valid monotonic FD3 progress on supported Ubuntu hosts" {
   command -v jq >/dev/null
-  local component precheck progress previous percent event_count
+  local component precheck progress previous percent event_count progress_path
+  local manager_bin="${TEST_WORK}/progress-manager-bin"
+  mkdir -p "${manager_bin}"
+  # This existing case checks FD3 JSON shape, not a running service. Model the
+  # manager capabilities now required by Redis; native lifecycle acceptance
+  # separately exercises real systemd, including legacy systemd 219.
+  cat >"${manager_bin}/systemctl" <<'SCRIPT'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --version) printf '%s\n' 'systemd 249 (progress contract fixture)' ;;
+  show-environment) exit 0 ;;
+  *) exit 1 ;;
+esac
+SCRIPT
+  chmod 0755 "${manager_bin}/systemctl"
   for component in "${COMPONENTS[@]}"; do
     precheck="$(component_root "${component}")/scripts/precheck.sh"
     progress="${TEST_WORK}/${component}-progress.jsonl"
+    progress_path="${PATH}"
+    [[ "${component}" != redis ]] || progress_path="${manager_bin}:${PATH}"
     run env \
+      PATH="${progress_path}" \
       SOFTWARE_VERSION="$(component_version "${component}")" \
       MYSQL_PASSWORD="ComponentCi!2026" \
       REDIS_PASSWORD="RedisCi!2026" \
