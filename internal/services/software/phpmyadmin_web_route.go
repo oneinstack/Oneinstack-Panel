@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"oneinstack/app"
 	"oneinstack/internal/services/script"
 )
 
@@ -26,7 +27,12 @@ func PhpMyAdminHTTPPort(ctx context.Context) (int, error) {
 	component := RuntimeGroupOwnerComponent(ctx, owners[0])
 	switch component {
 	case "nginx", "openresty", "tengine":
-		configuration, err := NewInstaller().InspectServiceConfiguration(ctx, component, "")
+		definition, err := ResolveServiceComponent(app.DB(), component)
+		if err != nil {
+			return 0, err
+		}
+		parameters := installedServiceInstallParams(definition.SoftwareKey, component, "")
+		configuration, err := NewInstaller().InspectServiceConfiguration(ctx, component, parameters.Version)
 		if err != nil {
 			return 0, err
 		}
