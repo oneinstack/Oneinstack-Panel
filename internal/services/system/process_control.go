@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -78,7 +80,11 @@ func protectTerminationTarget(identity ProcessIdentity, ancestors map[int32]bool
 		return errors.New("不能结束内核、初始化、面板自身或面板的父进程")
 	}
 	name := strings.ToLower(identity.Name)
-	for _, protected := range []string{"systemd", "init", "sshd", "sshd-session", "dbus-daemon", "systemd-logind", "systemd-journal", "systemd-udevd", "login", "agetty", "dockerd", "containerd", "mysqld", "mariadbd", "postgres", "redis-server", "nginx", "httpd", "apache2", "caddy", "php-fpm"} {
+	if regexp.MustCompile(`^php(?:-fpm(?:-?[0-9]+(?:\.[0-9]+)*)?|[0-9]+(?:\.[0-9]+)*-fpm)$`).MatchString(name) ||
+		regexp.MustCompile(`^php(?:-fpm(?:-?[0-9]+(?:\.[0-9]+)*)?|[0-9]+(?:\.[0-9]+)*-fpm)$`).MatchString(strings.ToLower(filepath.Base(identity.Executable))) {
+		return errors.New("该进程属于 PHP-FPM 实例，请通过对应版本的组件服务控制操作")
+	}
+	for _, protected := range []string{"systemd", "init", "sshd", "sshd-session", "dbus-daemon", "systemd-logind", "systemd-journal", "systemd-udevd", "login", "agetty", "dockerd", "containerd", "mysqld", "mariadbd", "postgres", "redis-server", "nginx", "openresty", "tengine", "httpd", "apache2", "caddy", "php-fpm"} {
 		if name == protected || strings.HasPrefix(name, protected+"-") || strings.HasPrefix(name, protected+":") {
 			return errors.New("该进程属于关键系统或受管服务，请通过对应组件的服务控制操作")
 		}
@@ -238,6 +244,15 @@ func ExecuteProcessTermination(ctx context.Context, plan ProcessTerminationPlan,
 				resumeOnExit[index] = true
 			}
 		}
+		// SIGSTOP delivery is asynchronous. Do not treat a sent signal as a
+		// stopped tree; wait for every pinned process before the final census.
+		stopCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		for index, identity := range plan.Targets {
+			if err := waitProcessStopped(stopCtx, identity, handles[index]); err != nil {
+				return err
+			}
+		}
 		if err := ValidateProcessTermination(ctx, plan); err != nil {
 			return err
 		}
@@ -274,6 +289,34 @@ func ExecuteProcessTermination(ctx context.Context, plan ProcessTerminationPlan,
 			return ctx.Err()
 		case <-deadline.C:
 			return fmt.Errorf("仍有 %d 个进程未退出；请刷新，确认后选择强制结束", remaining)
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitProcessStopped(ctx context.Context, identity ProcessIdentity, handle processHandle) error {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if handle.Exited() {
+			return ErrProcessIdentityChanged
+		}
+		p, err := process.NewProcess(identity.PID)
+		if err != nil {
+			return ErrProcessIdentityChanged
+		}
+		statuses, err := p.StatusWithContext(ctx)
+		if err != nil {
+			return err
+		}
+		for _, status := range statuses {
+			if status == "stop" || status == "stopped" || status == "T" {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("无法确认 PID %d 已冻结，未开始结束操作: %w", identity.PID, ctx.Err())
 		case <-ticker.C:
 		}
 	}

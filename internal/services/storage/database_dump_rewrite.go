@@ -13,7 +13,7 @@ import (
 // rewriteDatabaseDump preserves string/hex payloads and ordinary comments.
 // Only schema identifiers in DDL/USE/qualifiers and SQL DEFINER accounts change.
 // The import additionally runs as a verified target-only account.
-func rewriteDatabaseDump(ctx context.Context, source io.Reader, destination io.Writer, from, to string) error {
+func rewriteDatabaseDump(ctx context.Context, source io.Reader, destination io.Writer, from, to string, rejectPrograms ...bool) error {
 	if err := input.ValidateMySQLDatabaseName(from); err != nil {
 		return err
 	}
@@ -23,6 +23,7 @@ func rewriteDatabaseDump(ctx context.Context, source io.Reader, destination io.W
 	reader := bufio.NewReaderSize(source, 64<<10)
 	writer := bufio.NewWriterSize(destination, 64<<10)
 	expectSchema := false
+	creating := false
 	lastWord := ""
 	executableComment := false
 	for {
@@ -129,6 +130,12 @@ func rewriteDatabaseDump(ctx context.Context, source io.Reader, destination io.W
 			if ch != '`' {
 				keyword = strings.ToUpper(value)
 			}
+			if keyword == "CREATE" {
+				creating = true
+			}
+			if creating && (keyword == "FUNCTION" || keyword == "TRIGGER") && len(rejectPrograms) > 0 && rejectPrograms[0] {
+				return errors.New("目标 MySQL 开启了二进制日志且 log_bin_trust_function_creators=0；专用账号无法恢复 FUNCTION/TRIGGER。请由数据库管理员评估并配置该策略后重试，目标库未修改")
+			}
 			if keyword == "DEFINER" {
 				spacing, err := readSQLSpacing(reader)
 				if err != nil {
@@ -189,6 +196,9 @@ func rewriteDatabaseDump(ctx context.Context, source io.Reader, destination io.W
 			continue
 		}
 		writer.WriteByte(ch)
+		if ch == ';' {
+			creating = false
+		}
 		if ch == ';' || ch == '(' || ch == ')' || ch == ',' {
 			lastWord = ""
 		}

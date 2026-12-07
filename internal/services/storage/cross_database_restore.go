@@ -82,6 +82,9 @@ func restrictedRestoreConnection(ctx context.Context, libraryID int64, expectedN
 		if scope != expectedScope {
 			return nil, nil, errors.New("目标账号具有全局、其他库或不完整的授权；跨库恢复仅允许目标库专用账号")
 		}
+		if privileges != "ALL PRIVILEGES" {
+			return nil, nil, errors.New("目标库专用账号需要目标库的 ALL PRIVILEGES，当前权限不足以完整恢复表、视图及存储程序；目标库未修改")
+		}
 		hasDatabaseGrant = true
 	}
 	if err := rows.Err(); err != nil {
@@ -105,6 +108,10 @@ func (o *MySQLDatabaseOperator) RestoreCross(ctx context.Context, libraryID int6
 	if err := checkDatabaseBackupDiskSpace(filepath.Dir(source)); err != nil {
 		return err
 	}
+	rejectPrograms, err := crossRestoreBinaryLogPolicy(ctx, library, connection)
+	if err != nil {
+		return err
+	}
 	input, err := os.Open(source)
 	if err != nil {
 		return err
@@ -124,7 +131,7 @@ func (o *MySQLDatabaseOperator) RestoreCross(ctx context.Context, libraryID int6
 	defer temporary.Close()
 	writer := gzip.NewWriter(temporary)
 	report(5, "正在准备目标库导入文件并校验库名及 DEFINER")
-	if err := rewriteDatabaseDump(ctx, reader, writer, sourceName, targetName); err != nil {
+	if err := rewriteDatabaseDump(ctx, reader, writer, sourceName, targetName, rejectPrograms); err != nil {
 		writer.Close()
 		return fmt.Errorf("跨库导入文件校验失败，目标库未开始写入: %w", err)
 	}
@@ -144,4 +151,23 @@ func (o *MySQLDatabaseOperator) RestoreCross(ctx context.Context, libraryID int6
 		return err
 	}
 	return restoreMySQLArchive(ctx, library, connection, name, log, report)
+}
+
+// A target-only account cannot bypass MySQL's binary-log creator policy using
+// SUPER or SET sql_log_bin. Check it before any transformed SQL is imported.
+func crossRestoreBinaryLogPolicy(ctx context.Context, library *models.Library, connection *models.Storage) (bool, error) {
+	mysql := NewMysqlOP(connection, library.Name)
+	if err := mysql.ConnectContext(ctx); err != nil {
+		return false, err
+	}
+	defer mysql.Close()
+	db, err := mysql.DB.DB()
+	if err != nil {
+		return false, err
+	}
+	var logging, trusted int
+	if err := db.QueryRowContext(ctx, "SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators").Scan(&logging, &trusted); err != nil {
+		return false, errors.New("无法确认 MySQL 二进制日志存储程序策略，跨库恢复未开始")
+	}
+	return logging != 0 && trusted == 0, nil
 }
