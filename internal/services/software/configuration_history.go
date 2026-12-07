@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"oneinstack/internal/models"
+	"oneinstack/internal/services/componentstate"
 
 	"gorm.io/gorm"
 )
@@ -18,6 +19,7 @@ type ConfigurationHistoryEntry struct {
 	Component       string            `json:"component"`
 	SoftwareKey     string            `json:"softwareKey"`
 	SoftwareVersion string            `json:"softwareVersion"`
+	RuntimeSlot     string            `json:"runtimeSlot,omitempty"`
 	BaseRevision    string            `json:"baseRevision"`
 	Before          map[string]string `json:"before"`
 	After           map[string]string `json:"after"`
@@ -64,6 +66,7 @@ func ListConfigurationHistory(
 	component string,
 	page int,
 	pageSize int,
+	versions ...string,
 ) (ConfigurationHistoryPage, error) {
 	if database == nil {
 		return ConfigurationHistoryPage{}, errors.New("database is not initialized")
@@ -83,6 +86,17 @@ func ListConfigurationHistory(
 	}
 	query := database.Model(&models.SoftwareConfigurationHistory{}).
 		Where("component = ?", definition.Component)
+	if definition.Component == "php" && len(versions) > 0 && strings.TrimSpace(versions[0]) != "" {
+		slot, err := phpConfigurationHistorySlot(database, strings.TrimSpace(versions[0]))
+		if err != nil {
+			return ConfigurationHistoryPage{}, err
+		}
+		if slot == "default" {
+			query = query.Where("COALESCE(runtime_slot, '') IN ?", []string{"", "default"})
+		} else {
+			query = query.Where("runtime_slot = ?", slot)
+		}
+	}
 	var total int64
 	if err := retryConfigurationHistoryRead(func() error {
 		total = 0
@@ -233,6 +247,7 @@ func configurationHistoryEntry(
 		Component:       row.Component,
 		SoftwareKey:     row.SoftwareKey,
 		SoftwareVersion: row.SoftwareVersion,
+		RuntimeSlot:     row.RuntimeSlot,
 		BaseRevision:    row.BaseRevision,
 		Before:          before,
 		After:           after,
@@ -290,4 +305,36 @@ func configurationHistoryDataError(err error) error {
 		safeDetail: "A component configuration history record is invalid. Inspect the Panel service log for the affected record ID.",
 		err:        err,
 	}
+}
+
+// Old PHP histories predate parallel runtimes and belong to the default slot.
+// A slot remains stable across patch upgrades, even when the release changes.
+func phpConfigurationHistorySlot(database *gorm.DB, version string) (string, error) {
+	row, err := InstalledRuntime(database, "php", version, nil)
+	if err != nil {
+		return "", err
+	}
+	installedVersion, parameters, err := installedPHPParameters(row)
+	if err != nil {
+		return "", err
+	}
+	return componentstate.PHPRuntimeSlot(installedVersion, parameters), nil
+}
+
+func ValidateConfigurationHistoryRuntime(database *gorm.DB, history ConfigurationHistoryEntry, version string) error {
+	if history.Component != "php" {
+		return nil
+	}
+	slot, err := phpConfigurationHistorySlot(database, version)
+	if err != nil {
+		return err
+	}
+	recorded := strings.TrimSpace(history.RuntimeSlot)
+	if recorded == "" {
+		recorded = "default"
+	}
+	if recorded != slot {
+		return errors.New("PHP_CONFIG_HISTORY_RUNTIME_MISMATCH: configuration history belongs to another PHP runtime")
+	}
+	return nil
 }

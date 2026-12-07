@@ -55,6 +55,7 @@ type ConfigurationField struct {
 }
 
 type ComponentConfiguration struct {
+	SoftwareVersion      string                      `json:"softwareVersion,omitempty"`
 	Component            string                      `json:"component"`
 	SoftwareKey          string                      `json:"softwareKey"`
 	DisplayName          string                      `json:"displayName"`
@@ -837,6 +838,7 @@ func (installer *Installer) inspectServiceConfiguration(
 		scriptInfo.Params["WEB_ROOT"] = webRoot
 	}
 	configuration.PackageSource = componentPackage.Source
+	configuration.SoftwareVersion = params.Version
 	configuration.InstallParameters = componentInstallParameters(definition.Component, componentPackage.Manifest.Parameters, scriptInfo.Params)
 	if configuration.Connection == nil && definition.Component == "redis" {
 		configuration.Connection = redisConnectionFromParameters(scriptInfo.Params)
@@ -1585,12 +1587,8 @@ func persistManagedFirewalldConfiguration(params *input.InstallParams, values ma
 }
 
 func persistManagedPHPConfiguration(params *input.InstallParams, values map[string]string) error {
-	var row models.Software
-	query := app.DB().Where("installed = ?", true)
-	if strings.TrimSpace(params.Key) != "" {
-		query = query.Where("(`key` = ? OR component = ?)", params.Key, "php")
-	}
-	if err := query.Order("install_time DESC, id DESC").First(&row).Error; err != nil {
+	row, err := InstalledRuntime(app.DB(), "php", params.Version, nil)
+	if err != nil {
 		return err
 	}
 	runtime := make(map[string]string)

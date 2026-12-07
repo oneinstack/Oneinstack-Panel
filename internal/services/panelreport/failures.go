@@ -81,6 +81,28 @@ func cleanFailureText(value string, limit int) string {
 	return string(runes)
 }
 
+func cleanFailureCode(value string) string {
+	// Keep exact public archive codes and the diagnosed component errors.
+	// Unknown input still uses the full text redaction policy.
+	switch value {
+	case "ADMINER_HTTP_PROBE_FAILED", "FILE_EXTRACT_ENCRYPTED",
+		"FILE_EXTRACT_FAILED", "FILE_EXTRACT_FILESYSTEM_BOUNDARY",
+		"FILE_EXTRACT_FILESYSTEM_IO", "FILE_EXTRACT_FILESYSTEM_UNSUPPORTED",
+		"FILE_EXTRACT_FORMAT_MISMATCH", "FILE_EXTRACT_INSUFFICIENT_SPACE",
+		"FILE_EXTRACT_INVALID_ARCHIVE", "FILE_EXTRACT_INVALID_OPERATION",
+		"FILE_EXTRACT_INVALID_PATH", "FILE_EXTRACT_LIMIT_EXCEEDED",
+		"FILE_EXTRACT_MULTI_VOLUME", "FILE_EXTRACT_PATH_NOT_FOUND",
+		"FILE_EXTRACT_PERMISSION_DENIED", "FILE_EXTRACT_ROLLBACK_FAILED",
+		"FILE_EXTRACT_TARGET_CONFLICT", "FILE_EXTRACT_UNSAFE_PATH",
+		"FILE_EXTRACT_UNSUPPORTED_ENTRY", "FILE_EXTRACT_UNSUPPORTED_FORMAT",
+		"FIREWALL_BACKEND_CONFLICT", "HOST_PLATFORM_UNSUPPORTED",
+		"REDIS_SECURITY_UPDATE_REQUIRED":
+		return value
+	default:
+		return cleanFailureText(value, 64)
+	}
+}
+
 func failureEvidence(value string) []string {
 	lines := strings.Split(value, "\n")
 	result := make([]string, 0, 10)
@@ -251,7 +273,7 @@ func (m *Manager) buildFailure(row failureOutboxRow, server serverSnapshot) (fai
 	event.Operation = cleanFailureText(event.Operation, 80)
 	event.Component = cleanFailureText(event.Component, 80)
 	event.FailurePhase = cleanFailureText(event.FailurePhase, 64)
-	event.ErrorCode = cleanFailureText(event.ErrorCode, 64)
+	event.ErrorCode = cleanFailureCode(event.ErrorCode)
 	event.RollbackStatus = cleanFailureText(event.RollbackStatus, 40)
 	event.Version = cleanFailureText(event.Version, 64)
 	event.PackageVersion = cleanFailureText(event.PackageVersion, 64)

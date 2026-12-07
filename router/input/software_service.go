@@ -1,6 +1,7 @@
 package input
 
 type SoftwareServiceAction struct {
+	Version      string `json:"version,omitempty"`
 	Action       string `json:"action" binding:"required"`
 	Switch       bool   `json:"switch,omitempty"`
 	Confirmation string `json:"confirmation,omitempty"`

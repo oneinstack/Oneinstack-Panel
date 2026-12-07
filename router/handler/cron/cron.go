@@ -12,6 +12,7 @@ import (
 	"oneinstack/internal/models"
 	accessservice "oneinstack/internal/services/access"
 	"oneinstack/internal/services/cron"
+	systemservice "oneinstack/internal/services/system"
 	"oneinstack/router/input"
 	"oneinstack/router/middleware"
 	"strconv"
@@ -504,4 +505,13 @@ func authorizeDatabaseBackupSchedules(c *gin.Context, ids []int) bool {
 		}
 	}
 	return true
+}
+
+// SubmitProcessTermination uses the same initialized job execution service.
+func SubmitProcessTermination(ctx context.Context, plan systemservice.ProcessTerminationPlan, userID int64) (*models.JobExecution, error) {
+	service, err := getCronService()
+	if err != nil {
+		return nil, err
+	}
+	return service.SubmitProcessTermination(ctx, plan, userID)
 }

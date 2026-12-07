@@ -19,6 +19,7 @@ type System struct {
 	DataPath                      string   `mapstructure:"dataPath" json:"dataPath" yaml:"dataPath"`
 	JWTSecret                     string   `mapstructure:"jwtSecret" json:"jwtSecret" yaml:"jwtSecret"`
 	CredentialKey                 string   `mapstructure:"credentialKey" json:"-" yaml:"credentialKey"`
+	FileChunkUploadMaxBytes       int64    `mapstructure:"fileChunkUploadMaxBytes" json:"fileChunkUploadMaxBytes" yaml:"fileChunkUploadMaxBytes"`
 	FileUploadMaxBytes            int64    `mapstructure:"fileUploadMaxBytes" json:"fileUploadMaxBytes" yaml:"fileUploadMaxBytes"`
 	FileEditMaxBytes              int64    `mapstructure:"fileEditMaxBytes" json:"fileEditMaxBytes" yaml:"fileEditMaxBytes"`
 	FileExtractMaxBytes           int64    `mapstructure:"fileExtractMaxBytes" json:"fileExtractMaxBytes" yaml:"fileExtractMaxBytes"`

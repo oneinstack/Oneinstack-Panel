@@ -2,6 +2,7 @@ package cron
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"oneinstack/app"
 	"oneinstack/internal/models"
 	"oneinstack/internal/services/monitoring"
+	systemservice "oneinstack/internal/services/system"
 
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
@@ -508,6 +510,11 @@ func (cs *CronService) reserveExecution(
 			Output:    "上一次执行尚未结束，已按 forbid 并发策略跳过",
 			ErrorCode: "CONCURRENT_RUN_SKIPPED", ExitCode: -1,
 		}
+		if job.TaskType == "controlled_process" {
+			execution.Operation = "process.terminate"
+			execution.ControlledPayload = job.TemplateParams["plan"]
+			execution.RequestedBy = job.RequestedBy
+		}
 		if err := app.DB().Create(execution).Error; err != nil {
 			return nil, err
 		}
@@ -517,8 +524,13 @@ func (cs *CronService) reserveExecution(
 	cs.mu.Unlock()
 
 	execution := &models.JobExecution{
-		CronJobID: job.ID, StartTime: time.Now().UTC(),
+		RequestedBy: job.RequestedBy,
+		CronJobID:   job.ID, StartTime: time.Now().UTC(),
 		Status: "running", Trigger: trigger, ExitCode: -1,
+	}
+	if job.TaskType == "controlled_process" {
+		execution.Operation = "process.terminate"
+		execution.ControlledPayload = job.TemplateParams["plan"]
 	}
 	if err := app.DB().Create(execution).Error; err != nil {
 		cs.mu.Lock()
@@ -545,7 +557,14 @@ func (cs *CronService) runReserved(
 
 	output := &boundedWriter{limit: maxExecutionOutput}
 	var runErr error
-	if job.TaskType == TaskTypeTemplate && job.TemplateID == "database-backup" {
+	if job.TaskType == "controlled_process" {
+		var plan systemservice.ProcessTerminationPlan
+		if err := json.Unmarshal([]byte(job.TemplateParams["plan"]), &plan); err != nil {
+			runErr = err
+		} else {
+			runErr = systemservice.ExecuteProcessTermination(ctx, plan, output)
+		}
+	} else if job.TaskType == TaskTypeTemplate && job.TemplateID == "database-backup" {
 		runErr = cs.runDatabaseBackup(ctx, job, output)
 	} else if job.TaskType == TaskTypeTemplate && job.TemplateID == "website-backup" {
 		runErr = cs.runWebsiteBackup(ctx, job, output)
@@ -956,4 +975,28 @@ func (cs *CronService) runWebsiteBackup(ctx context.Context, job *models.CronJob
 			}
 		}
 	}
+}
+
+// SubmitProcessTermination reuses execution persistence, worker lifecycle,
+// cancellation, bounded logs and retention without creating a recurring job.
+func (cs *CronService) SubmitProcessTermination(ctx context.Context, plan systemservice.ProcessTerminationPlan, userID int64) (*models.JobExecution, error) {
+	if userID <= 0 {
+		return nil, errors.New("authenticated user is required")
+	}
+	if err := systemservice.ValidateProcessTermination(ctx, plan); err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return nil, err
+	}
+	job := &models.CronJob{ID: 0, RequestedBy: userID, Name: "受控进程终止", TaskType: "controlled_process", TemplateParams: map[string]string{"plan": string(data)}, TimeoutSeconds: 20, ConcurrencyPolicy: "forbid"}
+	execution, err := cs.reserveExecution(job, "manual")
+	if err != nil {
+		return nil, err
+	}
+	if execution.Status != "skipped" {
+		cs.launchExecution(job, execution)
+	}
+	return execution, nil
 }

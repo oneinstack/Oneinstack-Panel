@@ -194,6 +194,11 @@ func firewalldRuleOperations(rule *models.IptablesRule, command string, permanen
 
 func firewalldRichRule(rule *models.IptablesRule, ip, port string) string {
 	parts := []string{`rule family="ipv4"`}
+	// Protected public entry ports cover both address families. An omitted rich
+	// rule family is valid only here because no source/destination address is used.
+	if rule.Protected && ip == "0.0.0.0/0" {
+		parts = []string{"rule"}
+	}
 	if ip != "0.0.0.0/0" {
 		kind := "source"
 		if rule.Direction == "out" {

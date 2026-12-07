@@ -232,7 +232,30 @@ func DeleteUser(c *gin.Context) {
 		core.HandleError(c, core.NewError(core.ErrUnauthorized, "登录状态无效"))
 		return
 	}
-	confirmed := strings.EqualFold(strings.TrimSpace(c.Query("confirm")), "true")
+	var confirmation struct {
+		Confirm *bool `json:"confirm"`
+	}
+	if c.Request.Body != nil && c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&confirmation); err != nil {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "confirm 必须是 JSON 布尔值", "confirm"))
+			return
+		}
+	}
+	confirmed := false
+	if value, present := c.GetQuery("confirm"); present {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value != "true" && value != "false" {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "query confirm 必须为 true 或 false", "confirm"))
+			return
+		}
+		confirmed = value == "true"
+		if confirmation.Confirm != nil && confirmed != *confirmation.Confirm {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "body 与 query 的 confirm 冲突", "confirm"))
+			return
+		}
+	} else if confirmation.Confirm != nil {
+		confirmed = *confirmation.Confirm
+	}
 	if err := accessservice.NewService(app.DB()).DeleteUser(userID, currentUserID, confirmed); err != nil {
 		switch {
 		case errors.Is(err, accessservice.ErrDeleteUserNotConfirmed):

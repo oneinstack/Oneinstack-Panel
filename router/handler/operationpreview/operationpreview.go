@@ -36,6 +36,7 @@ import (
 	"oneinstack/internal/services/softwaretask"
 	systemservice "oneinstack/internal/services/system"
 	"oneinstack/internal/services/website"
+	controlledjobhandler "oneinstack/router/handler/cron"
 	"oneinstack/router/handler/software"
 	websitehandler "oneinstack/router/handler/website"
 	"oneinstack/router/input"
@@ -68,6 +69,7 @@ type websiteConfigUpdatePayload struct {
 }
 
 type softwareConfigurationPayload struct {
+	Version            string            `json:"version,omitempty"`
 	Component          string            `json:"component"`
 	Revision           string            `json:"revision"`
 	Values             map[string]string `json:"values"`
@@ -77,6 +79,7 @@ type softwareConfigurationPayload struct {
 }
 
 type softwareServiceActionPayload struct {
+	Version         string                     `json:"version,omitempty"`
 	Component       string                     `json:"component"`
 	Action          string                     `json:"action"`
 	Switch          bool                       `json:"switch,omitempty"`
@@ -248,7 +251,25 @@ func websiteRuntimeDocument(operation string, runtime website.WebsiteRuntimePrev
 		document.Files[0].ChangeSummary = "启用或停用网站虚拟主机配置；网站数据和网站文件保留"
 		document.Impact.NetworkRisk = true
 	}
+	if operation == "website.config.update" {
+		warnEmptyWebConfig(&document, runtime.AfterContent, "网站")
+	}
+	if runtime.LayoutRepairPath != "" {
+		document.Files = append(document.Files, previewservice.FileChange{Path: runtime.LayoutRepairPath, Action: "update", ChangeSummary: "将 Panel 站点 include 移到原有默认站点之后，修复默认入口被覆盖的问题"})
+		document.Impact.NetworkRisk = true
+		document.Review.Reason += "；同时修正 Panel 站点加载顺序，恢复原有默认入口，请确认对未匹配域名请求的影响"
+		document.Rollback.Summary += "；主配置加载顺序纳入同一事务回滚"
+	}
 	return document, websiteTargetVersion(runtime.Website.ID, runtime.CurrentVersion)
+}
+
+func warnEmptyWebConfig(document *previewservice.Document, content, target string) {
+	if strings.TrimSpace(content) != "" {
+		return
+	}
+	document.Review.Reason = "配置内容为空，保存后将清空" + target + "配置，可能导致站点不可访问；请确认是否继续"
+	document.Prechecks = append(document.Prechecks, previewservice.Precheck{Name: "配置内容", Status: "warning", Message: document.Review.Reason})
+	document.Impact.NetworkRisk = true
 }
 
 func boundedConfigDiff(before, after string) string {
@@ -339,6 +360,23 @@ func Preview(c *gin.Context) {
 	}
 	payload := request.Payload
 	installPreviewPayload := request.Payload
+	if operation == "process.terminate" {
+		var input systemservice.ProcessTerminationRequest
+		if err := json.Unmarshal(payload, &input); err != nil {
+			core.HandleError(c, core.NewError(core.ErrBadRequest, "进程操作参数必须包含 pid/createTime，可选 tree/force"))
+			return
+		}
+		plan, err := systemservice.PrepareProcessTermination(c.Request.Context(), input)
+		if err != nil {
+			core.HandleError(c, core.NewErrorWithDetail(core.ErrBadRequest, "进程结束预检失败", err.Error()))
+			return
+		}
+		payload, err = json.Marshal(plan)
+		if err != nil {
+			writeExecutionError(c, err)
+			return
+		}
+	}
 	if operation == "software.nginx_migrate" {
 		var request struct {
 			Version string `json:"version"`
@@ -645,6 +683,9 @@ func softwareStableErrorCode(err error) string {
 	}
 	detail := strings.ToLower(strings.TrimSpace(err.Error()))
 	known := []string{
+		"PHP_PARALLEL_RUNTIME_UNSUPPORTED", "PHP_RUNTIME_STATE_INVALID", "PHP_RUNTIME_IDENTITY_CONFLICT",
+		"REDIS_SECURITY_UPDATE_REQUIRED", "NODEJS_SECURITY_UPDATE_REQUIRED", "APACHE_SECURITY_UPDATE_REQUIRED",
+		"ADMINER_SECURITY_UPDATE_REQUIRED", "PHP_SECURITY_UPDATE_REQUIRED",
 		"CENTER_UNAVAILABLE", "CENTER_TIMEOUT", "CENTER_AUTH_FAILED", "CATALOG_STALE",
 		"PACKAGE_UNPUBLISHED", "PACKAGE_UNAVAILABLE", "PACKAGE_RESOLVE_FAILED",
 		"PACKAGE_CHECKSUM_MISMATCH", "PACKAGE_SIGNATURE_INVALID", "PACKAGE_DOWNLOAD_FAILED",
@@ -687,6 +728,46 @@ func softwareStableAppError(code, locale string) *core.AppError {
 		field      string
 	}
 	descriptors := map[string]descriptor{
+		"PHP_PARALLEL_RUNTIME_UNSUPPORTED": {
+			status: core.ErrResourceStateInvalid, message: "当前组件包不支持维护并行 PHP 实例",
+			detail:     "This component package cannot maintain a parallel PHP runtime.",
+			suggestion: "请更新为支持并行实例的 PHP 组件包并重新预览，不要改为默认实例路径。",
+		},
+		"PHP_RUNTIME_STATE_INVALID": {
+			status: core.ErrResourceStateInvalid, message: "所选 PHP 实例的安装记录无效",
+			detail:     "The selected PHP runtime installation record is invalid.",
+			suggestion: "请先核对并修复所选实例的安装记录，再重新预览；不要覆盖其他实例。",
+		},
+		"PHP_RUNTIME_IDENTITY_CONFLICT": {
+			status: core.ErrConflict, message: "PHP 维护参数与所选实例路径不一致",
+			detail:     "The maintenance paths do not match the selected PHP runtime.",
+			suggestion: "请重新选择实例并读取已安装参数，不要在维护时更换程序或 Socket 路径。",
+		},
+		"REDIS_SECURITY_UPDATE_REQUIRED": {
+			status: core.ErrResourceStateInvalid, message: "Redis 版本被安装安全策略禁止",
+			detail:     "Select a published Redis 7.4.12+ release in 7.4.x or Redis 8.12.x. Keep existing 7.4 installations on their branch; do not downgrade Redis 8.x data to 7.4.",
+			suggestion: "请刷新软件目录并选择已发布的受支持安全版本；不要降低现有数据的版本。", field: "version",
+		},
+		"NODEJS_SECURITY_UPDATE_REQUIRED": {
+			status: core.ErrResourceStateInvalid, message: "Node.js 版本被安装安全策略禁止",
+			detail:     "Select a published Node.js 22.23.5+ release in the 22.x branch on a qualified host platform.",
+			suggestion: "请刷新软件目录并选择已发布的受支持安全版本。", field: "version",
+		},
+		"APACHE_SECURITY_UPDATE_REQUIRED": {
+			status: core.ErrResourceStateInvalid, message: "Apache 版本被安装安全策略禁止",
+			detail:     "Select a published Apache 2.4.71+ release with the required dependency security updates.",
+			suggestion: "请刷新软件目录并选择已发布的受支持安全版本。", field: "version",
+		},
+		"ADMINER_SECURITY_UPDATE_REQUIRED": {
+			status: core.ErrResourceStateInvalid, message: "Adminer 版本被安装安全策略禁止",
+			detail:     "Select a published Adminer 6.3.1+ release with PHP 5.4+.",
+			suggestion: "请刷新软件目录并选择已发布的受支持安全版本。", field: "version",
+		},
+		"PHP_SECURITY_UPDATE_REQUIRED": {
+			status: core.ErrResourceStateInvalid, message: "PHP 版本被安装安全策略禁止",
+			detail:     "Select a published PHP 8.2.36+, 8.3.37+, 8.4.28+ or 8.5.13+ release. Migration from an older branch requires an explicit target version.",
+			suggestion: "请刷新软件目录并选择已发布的受支持安全版本。", field: "version",
+		},
 		"HOST_DISK_SPACE_LOW": {
 			status: core.ErrResourceStateInvalid, message: "根分区可用空间不足，暂不能执行大容量组件操作",
 			detail:     "Root filesystem has less than 5 GiB available space.",
@@ -720,7 +801,7 @@ func softwareStableAppError(code, locale string) *core.AppError {
 		},
 		"HOST_PLATFORM_UNSUPPORTED": {
 			status: core.ErrSoftwareNotFound, message: "当前主机平台不受组件包支持",
-			detail:     "The published firewalld package does not support the host distribution, version, architecture, or Panel version.",
+			detail:     "The published component package does not support the host distribution, version, architecture, or Panel version.",
 			suggestion: "请确认当前主机矩阵受支持，或让 Center 发布对应平台的组件包。",
 			field:      "targetOS",
 		},
@@ -839,43 +920,43 @@ func softwareStableAppError(code, locale string) *core.AppError {
 			suggestion: "请在 confirmation 字段传入接口要求的确认文本后重试。",
 		},
 		"ROLLBACK_FAILED": {
-			status: core.ErrOperationFailed, message: "firewalld 回滚失败",
-			detail:     "The firewalld operation failed and automatic rollback also failed.",
+			status: core.ErrOperationFailed, message: "组件回滚失败",
+			detail:     "The component operation failed and automatic rollback also failed.",
 			suggestion: "请保留当前回滚快照，人工核对主机服务、软件包和配置后恢复。",
 		},
 		"RECOVERY_REQUIRED": {
-			status: core.ErrOperationFailed, message: "firewalld 需要人工恢复",
-			detail:     "The firewalld host state requires manual recovery before another operation.",
+			status: core.ErrOperationFailed, message: "组件需要人工恢复",
+			detail:     "The component host state requires manual recovery before another operation.",
 			suggestion: "请先核对主机软件包、配置、服务状态和 Panel 任务记录，再执行恢复。",
 		},
 		"SERVICE_START_FAILED": {
-			status: core.ErrServiceUnavailable, message: "firewalld 启动失败",
-			detail:     "firewalld did not become ready after the start operation.",
-			suggestion: "请检查 firewalld 服务状态、系统日志和后端冲突后重试。",
+			status: core.ErrServiceUnavailable, message: "组件服务启动失败",
+			detail:     "The component service did not become ready after the start operation.",
+			suggestion: "请检查组件服务状态、系统日志和依赖冲突后重试。",
 		},
 		"SERVICE_STOP_FAILED": {
-			status: core.ErrOperationFailed, message: "firewalld 停止失败",
-			detail:     "firewalld did not stop cleanly.",
-			suggestion: "请检查 firewalld 服务状态和系统日志后重试。",
+			status: core.ErrOperationFailed, message: "组件服务停止失败",
+			detail:     "The component service did not stop cleanly.",
+			suggestion: "请检查组件服务状态和系统日志后重试。",
 		},
 		"SERVICE_RESTART_FAILED": {
-			status: core.ErrServiceUnavailable, message: "firewalld 重启失败",
-			detail:     "firewalld did not become ready after the restart operation.",
-			suggestion: "请检查 firewalld 配置、服务日志和防火墙后端冲突后重试。",
+			status: core.ErrServiceUnavailable, message: "组件服务重启失败",
+			detail:     "The component service did not become ready after the restart operation.",
+			suggestion: "请检查组件配置、服务日志和依赖冲突后重试。",
 		},
 		"SERVICE_RELOAD_FAILED": {
-			status: core.ErrConfigApplyFailed, message: "firewalld 重载失败",
-			detail:     "firewalld configuration reload failed and the previous configuration was retained when possible.",
-			suggestion: "请检查规则和配置校验结果后重试。",
+			status: core.ErrConfigApplyFailed, message: "组件服务重载失败",
+			detail:     "The component configuration reload failed and the previous configuration was retained when possible.",
+			suggestion: "请检查组件配置校验结果后重试。",
 		},
 		"CONFIG_INVALID": {
-			status: core.ErrConfigValidateFailed, message: "firewalld 配置校验失败",
-			detail:     "The firewalld configuration or managed rule payload is invalid.",
-			suggestion: "请检查区域、协议、端口、地址和受管规则字段后重试。",
+			status: core.ErrConfigValidateFailed, message: "组件配置校验失败",
+			detail:     "The component configuration payload is invalid.",
+			suggestion: "请检查组件配置字段和参数取值后重试。",
 		},
 		"VERSION_MISMATCH": {
-			status: core.ErrConfigError, message: "主机实际 firewalld 版本与请求不一致",
-			detail:     "The installed firewalld runtime version does not match the requested version.",
+			status: core.ErrConfigError, message: "主机实际组件版本与请求不一致",
+			detail:     "The installed component runtime version does not match the requested version.",
 			suggestion: "请重新解析精确版本包并确认主机软件源没有提供其他版本。",
 			field:      "requestedVersion",
 		},
@@ -887,7 +968,7 @@ func softwareStableAppError(code, locale string) *core.AppError {
 		"PRECHECK_FAILED": {
 			status: core.ErrConfigError, message: "组件安装预检失败",
 			detail:     "The component host or dependency precheck failed.",
-			suggestion: "请检查发行版、架构、软件源和外部防火墙冲突后重试。",
+			suggestion: "请检查发行版、架构、软件源和组件依赖冲突后重试。",
 		},
 		"CONFIGURE_FAILED": {
 			status: core.ErrConfigApplyFailed, message: "组件配置阶段失败",
@@ -897,7 +978,7 @@ func softwareStableAppError(code, locale string) *core.AppError {
 		"VERIFY_FAILED": {
 			status: core.ErrConfigError, message: "组件运行态验证失败",
 			detail:     "The component package or service did not pass runtime verification.",
-			suggestion: "请检查实际版本、配置、服务状态和防火墙命令接口。",
+			suggestion: "请检查组件实际版本、配置、服务状态和原生命令接口。",
 		},
 		"UNINSTALL_FAILED": {
 			status: core.ErrOperationFailed, message: "组件卸载失败",
@@ -927,14 +1008,20 @@ func softwareStableAppError(code, locale string) *core.AppError {
 		},
 	}
 	selected, ok := descriptors[strings.ToUpper(strings.TrimSpace(code))]
+	if ok && (strings.HasPrefix(code, "PHP_RUNTIME_") || code == "PHP_PARALLEL_RUNTIME_UNSUPPORTED") {
+		if strings.HasPrefix(strings.ToLower(locale), "en") {
+			selected.message = selected.detail
+			selected.suggestion = "Review the selected PHP runtime and use a compatible component package before retrying."
+		}
+	}
 	if code == "HOST_DISK_SPACE_LOW" && strings.HasPrefix(strings.ToLower(locale), "en") {
 		selected.message = "Root filesystem space is too low for a large component operation"
 		selected.suggestion = "Review safe candidates in System / Storage cleanup, free space, then preview again."
 	}
 	if !ok {
 		selected = descriptor{
-			status: core.ErrOperationFailed, message: "firewalld 操作失败",
-			detail:     "The firewalld operation failed before it completed.",
+			status: core.ErrOperationFailed, message: "组件操作失败",
+			detail:     "The component operation failed before it completed.",
 			suggestion: "请检查任务阶段和组件健康状态后重试。",
 		}
 	}
@@ -1027,7 +1114,7 @@ func normalizeSoftwareLifecyclePreviewPayload(ctx context.Context, operation str
 		if err := json.Unmarshal(payload, &request); err != nil {
 			return nil, err
 		}
-		preview, err := softwareService.PreviewServiceLifecycle(ctx, request.Component, request.Action, nil)
+		preview, err := softwareService.PreviewServiceLifecycle(ctx, request.Component, request.Action, nil, request.Version)
 		if err != nil {
 			return nil, err
 		}
@@ -1330,6 +1417,7 @@ func Execute(c *gin.Context) {
 func inspectSoftwareConfigurationTarget(
 	ctx context.Context,
 	component string,
+	requestedVersion ...string,
 ) (softwareService.ComponentServiceDefinition, string, softwareService.ComponentConfiguration, error) {
 	database := app.DB()
 	if database == nil {
@@ -1349,6 +1437,12 @@ func inspectSoftwareConfigurationTarget(
 			return softwareService.ComponentServiceDefinition{}, "", softwareService.ComponentConfiguration{}, errors.New("component is not installed")
 		}
 		return softwareService.ComponentServiceDefinition{}, "", softwareService.ComponentConfiguration{}, err
+	}
+	if definition.Component == "php" && len(requestedVersion) > 0 && requestedVersion[0] != "" {
+		installed, err = softwareService.InstalledRuntime(database, "php", requestedVersion[0], nil)
+		if err != nil {
+			return definition, "", softwareService.ComponentConfiguration{}, err
+		}
 	}
 	version := strings.TrimSpace(installed.InstallVersion)
 	if version == "" {
@@ -1384,7 +1478,7 @@ func normalizeSoftwareConfigurePayload(ctx context.Context, payload json.RawMess
 	if restoreFromID == "" {
 		restoreFromID = restoreFromHistoryID
 	}
-	definition, _, current, err := inspectSoftwareConfigurationTarget(ctx, request.Component)
+	definition, version, current, err := inspectSoftwareConfigurationTarget(ctx, request.Component, request.Version)
 	if err != nil {
 		if strings.Contains(err.Error(), "unsupported component service") ||
 			strings.Contains(err.Error(), "does not support managed configuration") {
@@ -1400,6 +1494,9 @@ func normalizeSoftwareConfigurePayload(ctx context.Context, payload json.RawMess
 		}
 		return nil, fmt.Errorf("%w: %v", errSoftwareConfigurationCurrentRead, err)
 	}
+	if definition.Component == "php" {
+		request.Version = version
+	}
 	if restoreFromID != "" {
 		if strings.TrimSpace(request.Revision) != "" || len(request.Values) != 0 {
 			return nil, errSoftwareConfigurationRestoreValues
@@ -1411,7 +1508,7 @@ func normalizeSoftwareConfigurePayload(ctx context.Context, payload json.RawMess
 			}
 			return nil, fmt.Errorf("%w: %v", errSoftwareConfigurationHistoryRead, err)
 		}
-		if history.Status != models.SoftwareConfigurationStatusSucceeded {
+		if history.Status != models.SoftwareConfigurationStatusSucceeded || softwareService.ValidateConfigurationHistoryRuntime(app.DB(), history, version) != nil {
 			return nil, errSoftwareConfigurationHistoryState
 		}
 		request.Revision = current.Revision
@@ -1428,6 +1525,7 @@ func normalizeSoftwareConfigurePayload(ctx context.Context, payload json.RawMess
 	}
 	normalized, err := json.Marshal(softwareConfigurationPayload{
 		Component:     definition.Component,
+		Version:       request.Version,
 		Revision:      preview.Revision,
 		Values:        preview.Values,
 		Confirmation:  strings.TrimSpace(request.Confirmation),
@@ -1579,11 +1677,56 @@ func softwareConfigurationValidationMessage(err error) (string, string) {
 	}
 }
 
-func softwareConfigurationTargetVersion(component, revision string) string {
+func softwareConfigurationTargetVersion(component, revision string, versions ...string) string {
+	if len(versions) > 0 && versions[0] != "" {
+		return fmt.Sprintf("software-config|component=%s|revision=%s|version=%s", component, revision, versions[0])
+	}
 	return fmt.Sprintf("software-config|component=%s|revision=%s", component, revision)
 }
 
 func validatePreviewTarget(ctx context.Context, operation, resourceVersion string) error {
+	if operation == "process.terminate" {
+		parts := strings.Split(resourceVersion, "|")
+		if len(parts) != 6 || parts[0] != "process" {
+			return previewservice.ErrRequestChanged
+		}
+		pid, err := strconv.ParseInt(parts[1], 10, 32)
+		if err != nil {
+			return previewservice.ErrRequestChanged
+		}
+		created, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return previewservice.ErrRequestChanged
+		}
+		tree, err := strconv.ParseBool(parts[3])
+		if err != nil {
+			return previewservice.ErrRequestChanged
+		}
+		force, err := strconv.ParseBool(parts[4])
+		if err != nil {
+			return previewservice.ErrRequestChanged
+		}
+		plan, err := systemservice.PrepareProcessTermination(ctx, systemservice.ProcessTerminationRequest{PID: int32(pid), CreateTime: created, Tree: tree, Force: force})
+		if err != nil || plan.Revision != parts[5] {
+			return previewservice.ErrRequestChanged
+		}
+		return nil
+	}
+	if operation == "website.create" {
+		parts := strings.Split(resourceVersion, "|")
+		if len(parts) != 3 || parts[0] != "website-create" || !strings.HasPrefix(parts[1], "engine=") || !strings.HasPrefix(parts[2], "revision=") {
+			return previewservice.ErrRequestChanged
+		}
+		service, err := website.DefaultService()
+		if err != nil {
+			return previewservice.ErrRequestChanged
+		}
+		current, err := service.CreateRevision(strings.TrimPrefix(parts[1], "engine="))
+		if err != nil || parts[2] != "revision="+current {
+			return previewservice.ErrRequestChanged
+		}
+		return nil
+	}
 	if operation == "software.nginx_migrate" {
 		if err := softwareService.ValidateNginxMigrationRevision(ctx, resourceVersion); err != nil {
 			return previewservice.ErrRequestChanged
@@ -1612,7 +1755,7 @@ func validatePreviewTarget(ctx context.Context, operation, resourceVersion strin
 			return previewservice.ErrRequestChanged
 		}
 		parts := strings.Split(resourceVersion, "|")
-		if len(parts) != 3 || !strings.HasPrefix(parts[1], "component=") || !strings.HasPrefix(parts[2], "revision=") {
+		if (len(parts) != 3 && len(parts) != 4) || !strings.HasPrefix(parts[1], "component=") || !strings.HasPrefix(parts[2], "revision=") {
 			return previewservice.ErrRequestChanged
 		}
 		component := strings.TrimPrefix(parts[1], "component=")
@@ -1620,7 +1763,14 @@ func validatePreviewTarget(ctx context.Context, operation, resourceVersion strin
 		if component == "" || revision == "" {
 			return previewservice.ErrRequestChanged
 		}
-		_, _, current, err := inspectSoftwareConfigurationTarget(ctx, component)
+		version := ""
+		if len(parts) == 4 {
+			if !strings.HasPrefix(parts[3], "version=") {
+				return previewservice.ErrRequestChanged
+			}
+			version = strings.TrimPrefix(parts[3], "version=")
+		}
+		_, _, current, err := inspectSoftwareConfigurationTarget(ctx, component, version)
 		if err != nil || !strings.EqualFold(current.Revision, revision) {
 			return previewservice.ErrRequestChanged
 		}
@@ -1709,7 +1859,7 @@ func requireServiceComponentPermission(c *gin.Context, operation string, payload
 	return nil
 }
 
-func softwareUninstallPreviewState(component string) (string, string, string, map[string]string) {
+func softwareUninstallPreviewState(component string, versions ...string) (string, string, string, map[string]string) {
 	runtimeValues := make(map[string]string)
 	if app.DB() == nil {
 		return "", "", "", runtimeValues
@@ -1721,6 +1871,13 @@ func softwareUninstallPreviewState(component string) (string, string, string, ma
 	).Order("install_time DESC, id DESC").First(&row)
 	if result.Error != nil {
 		return "", "", "", runtimeValues
+	}
+	if component == "php" && len(versions) > 0 && versions[0] != "" {
+		var err error
+		row, err = softwareService.InstalledRuntime(app.DB(), "php", versions[0], nil)
+		if err != nil {
+			return "", "", "", runtimeValues
+		}
 	}
 	var stored map[string]string
 	if strings.TrimSpace(row.RuntimeParamsJSON) != "" && json.Unmarshal([]byte(row.RuntimeParamsJSON), &stored) == nil {
@@ -2042,6 +2199,28 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		Rollback:  previewservice.Rollback{Supported: true, Summary: "执行失败时由对应业务事务或任务流程尝试恢复"},
 	}
 	switch operation {
+	case "process.terminate":
+		var plan systemservice.ProcessTerminationPlan
+		if err := json.Unmarshal(payload, &plan); err != nil {
+			return document, "", err
+		}
+		if err := systemservice.ValidateProcessTermination(ctx, plan); err != nil {
+			return document, "", err
+		}
+		signal := "SIGTERM"
+		if plan.Force {
+			signal = "SIGKILL"
+		}
+		document.Review.Reason = "将中断所列进程及其正在执行的工作，未保存的数据可能丢失；请核对 PID、启动时间和进程范围"
+		for _, target := range plan.Targets {
+			document.Actions = append(document.Actions, previewservice.Action{Type: "process", Name: fmt.Sprintf("结束 PID %d（%s）", target.PID, target.Name), DisplayCommand: signal + "（通过已校验身份的 pidfd）"})
+		}
+		document.Prechecks = []previewservice.Precheck{{Name: "进程身份、关键服务与内核能力", Status: "passed", Message: "已校验启动标识和进程集合，执行时再次校验"}}
+		document.EffectiveValues = []previewservice.EffectiveValue{{Key: "pid", Value: fmt.Sprint(plan.PID), Source: "当前主机"}, {Key: "createTime", Value: fmt.Sprint(plan.CreateTime), Source: "实际进程启动时间"}, {Key: "tree", Value: fmt.Sprint(plan.Tree), Source: "请求"}, {Key: "force", Value: fmt.Sprint(plan.Force), Source: "请求"}}
+		document.Impact = previewservice.Impact{ModifyDatabase: true}
+		document.Rollback = previewservice.Rollback{Supported: false, Summary: "进程终止不可回滚，请通过应用或服务恢复运行", Unrecoverable: []string{"进程内未保存的状态"}}
+		return document, fmt.Sprintf("process|%d|%d|%t|%t|%s", plan.PID, plan.CreateTime, plan.Tree, plan.Force, plan.Revision), nil
+
 	case "artifact.cleanup":
 		var value struct {
 			CandidateID string `json:"candidateId"`
@@ -2098,7 +2277,7 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		document.Impact.ModifyDatabase = true
 		document.Impact.NetworkRisk = true
 		document.Impact.ReloadService = true
-		return document, "", nil
+		return document, "website-create|engine=" + runtime.Website.Engine + "|revision=" + runtime.CurrentVersion, nil
 	case "website.update":
 		var discriminator struct {
 			Action string `json:"action"`
@@ -2129,10 +2308,11 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 			if err := manager.ValidateContent(context.Background(), request.Path, request.Content); err != nil {
 				return previewservice.Document{}, "", fmt.Errorf("%w: %w", website.ErrWebServerConfigValidate, err)
 			}
-			document.Files = []previewservice.FileChange{{Path: current.Path, Action: "update", ChangeSummary: "更新 Web 服务器受管配置"}}
+			document.Files = []previewservice.FileChange{{Path: current.Path, Action: "update", ChangeSummary: "更新 Web 服务器受管配置", Diff: boundedConfigDiff(current.Content, request.Content)}}
 			document.Actions = webServerPreviewActions(manager.Server)
 			document.Impact = previewservice.Impact{WriteFiles: true, ModifyDatabase: true, ReloadService: true}
 			document.Rollback = previewservice.Rollback{Supported: true, Summary: "执行前创建配置快照，校验或重载失败时恢复原配置"}
+			warnEmptyWebConfig(&document, request.Content, "Web 服务")
 			return document, webServerTargetVersion(request.Path, current.Revision, manager.Server), nil
 		case "":
 			var value models.Website
@@ -2213,6 +2393,7 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		document.Actions = webServerPreviewActions(manager.Server)
 		document.Impact = previewservice.Impact{WriteFiles: true, ModifyDatabase: true, ReloadService: true}
 		document.Rollback = previewservice.Rollback{Supported: true, Summary: "执行前创建配置快照，校验或重载失败时恢复原配置"}
+		warnEmptyWebConfig(&document, request.Content, "Web 服务")
 		return document, webServerTargetVersion(request.Path, current.Revision, manager.Server), nil
 	case "website.toggle":
 		var request struct {
@@ -2472,7 +2653,10 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 			}
 			return document, lifecycleTargetVersion(lifecycle), nil
 		}
-		displayName, serviceName, packageVersion, runtimeValues := softwareUninstallPreviewState(component)
+		displayName, serviceName, packageVersion, runtimeValues := softwareUninstallPreviewState(component, lifecycle.SoftwareVersion)
+		if component == "php" && len(lifecycle.Services) > 0 {
+			serviceName = lifecycle.Services[0]
+		}
 		if displayName == "" {
 			displayName = component
 		}
@@ -2541,7 +2725,7 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 			return previewservice.Document{}, "", err
 		}
 		action := strings.ToLower(strings.TrimSpace(value.Action))
-		lifecycle, err := softwareService.PreviewServiceLifecycle(ctx, value.Component, action, value.ResolvedPackage)
+		lifecycle, err := softwareService.PreviewServiceLifecycle(ctx, value.Component, action, value.ResolvedPackage, value.Version)
 		if err != nil {
 			return previewservice.Document{}, "", err
 		}
@@ -2554,6 +2738,9 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		definition, err := softwareService.ResolveServiceComponent(app.DB(), value.Component)
 		if err != nil {
 			return previewservice.Document{}, "", err
+		}
+		if definition.Component == "php" && len(lifecycle.Services) > 0 {
+			definition.ServiceName = lifecycle.Services[0]
 		}
 		unit := previewSystemdUnit(definition.ServiceName)
 		if unit == "" {
@@ -2588,7 +2775,7 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		document.Actions = []previewservice.Action{{Type: "command", Name: "校验并应用组件配置", DisplayCommand: "由组件配置动作执行"}}
 		document.EffectiveValues = effectiveConfigurationValues(value.Values)
 		document.Impact = previewservice.Impact{WriteFiles: true, ModifyDatabase: true, ReloadService: true}
-		return document, softwareConfigurationTargetVersion(value.Component, value.Revision), nil
+		return document, softwareConfigurationTargetVersion(value.Component, value.Revision, value.Version), nil
 	case "firewall.rule_change":
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(payload, &fields); err != nil {
@@ -2658,7 +2845,14 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 				return previewservice.Document{}, "", err
 			}
 		}
-		document.Actions = []previewservice.Action{{Type: "firewall", Name: "切换防火墙状态", DisplayCommand: "由检测到的防火墙后端执行启停动作"}}
+		if value.Enabled {
+			ports, err := safeservice.NewDefaultService().ProtectedWebsitePorts(ctx)
+			if err != nil {
+				return previewservice.Document{}, "", err
+			}
+			document.EffectiveValues = append(document.EffectiveValues, previewservice.EffectiveValue{Key: "protectedWebsitePorts", Value: fmt.Sprint(ports), Source: "实际监听端口与受管网站"})
+		}
+		document.Actions = []previewservice.Action{{Type: "firewall", Name: "切换防火墙状态并保护网站入口", DisplayCommand: "先预置面板及已监听网站端口的放行规则，再由检测到的防火墙后端执行启停动作"}}
 		document.Impact = previewservice.Impact{ModifyDatabase: true, NetworkRisk: true}
 		document.Rollback = previewservice.Rollback{Supported: false, Summary: "防火墙启停可能导致当前连接中断，请确认后执行", Unrecoverable: []string{"已断开的外部连接"}}
 	case "firewall.ping":
@@ -2750,6 +2944,17 @@ func normalizeWebsiteCreatePayload(payload json.RawMessage) (json.RawMessage, er
 
 func executeOperation(ctx context.Context, operation string, payload json.RawMessage, userID int64, requestIP string) (gin.H, error) {
 	switch operation {
+	case "process.terminate":
+		var plan systemservice.ProcessTerminationPlan
+		if err := json.Unmarshal(payload, &plan); err != nil {
+			return nil, err
+		}
+		task, err := controlledjobhandler.SubmitProcessTermination(ctx, plan, userID)
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"operation": operation, "taskId": task.ID, "status": task.Status, "statusUrl": fmt.Sprintf("/v1/sys/processes/tasks/%d", task.ID)}, nil
+
 	case "artifact.cleanup":
 		var value struct {
 			CandidateID string `json:"candidateId"`
@@ -3019,7 +3224,7 @@ func executeOperation(ctx context.Context, operation string, payload json.RawMes
 		if err := json.Unmarshal(payload, &value); err != nil {
 			return nil, err
 		}
-		definition, _, current, err := inspectSoftwareConfigurationTarget(ctx, value.Component)
+		definition, _, current, err := inspectSoftwareConfigurationTarget(ctx, value.Component, value.Version)
 		if err != nil {
 			return nil, err
 		}
@@ -3035,6 +3240,7 @@ func executeOperation(ctx context.Context, operation string, payload json.RawMes
 			value.RestoreFromID,
 			value.Confirmation,
 			userID,
+			value.Version,
 		)
 		if err != nil {
 			return nil, err

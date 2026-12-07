@@ -37,10 +37,12 @@ type ProcessDetail struct {
 }
 
 type ProcessList struct {
-	Items  []ProcessSummary `json:"items"`
-	Total  int              `json:"total"`
-	Offset int              `json:"offset"`
-	Limit  int              `json:"limit"`
+	ControlSupported bool             `json:"controlSupported"`
+	ControlReason    string           `json:"controlReason,omitempty"`
+	Items            []ProcessSummary `json:"items"`
+	Total            int              `json:"total"`
+	Offset           int              `json:"offset"`
+	Limit            int              `json:"limit"`
 }
 
 var ErrProcessNotAvailable = errors.New("process is no longer available")
@@ -103,7 +105,8 @@ func ListProcesses(ctx context.Context, offset, limit int, keyword, sortBy strin
 		}
 		items = items[offset:end]
 	}
-	return ProcessList{Items: items, Total: total, Offset: offset, Limit: limit}, nil
+	supported, reason := processControlCapability()
+	return ProcessList{Items: items, Total: total, Offset: offset, Limit: limit, ControlSupported: supported, ControlReason: reason}, nil
 }
 
 func GetProcessDetail(ctx context.Context, pid int32) (ProcessDetail, error) {

@@ -261,7 +261,7 @@ func (service *Service) UpdateSettings(
 		if publisherErr != nil {
 			return nil, publisherErr
 		}
-		published, publishErr := publisher.Publish(ctx, map[string]*string{
+		published, publishErr := publisher.publishWithLayoutRepair(ctx, map[string]*string{
 			prepared.configName: &content,
 		})
 		if publishErr != nil {
@@ -436,7 +436,7 @@ func managedDirectiveKey(line string) (string, bool) {
 		return "", false
 	}
 	switch fields[0] {
-	case "root", "index", "autoindex", "access_log", "error_log", "limit_rate", "limit_rate_after", "try_files", "rewrite", "fastcgi_pass", "fastcgi_index", "include", "fastcgi_param":
+	case "ssl_certificate", "ssl_certificate_key", "root", "index", "autoindex", "access_log", "error_log", "limit_rate", "limit_rate_after", "try_files", "rewrite", "fastcgi_pass", "fastcgi_index", "include", "fastcgi_param":
 		return fields[0], true
 	case "add_header":
 		if len(fields) > 1 {

@@ -228,6 +228,12 @@ func (m *CreateTaskManager) validateTaskRequest(request TaskRequest) error {
 		if err := validateContainerCreateRequest(*request.Create); err != nil {
 			return err
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		err := m.service.ValidateCreateImage(ctx, request.Create.Image)
+		cancel()
+		if err != nil {
+			return err
+		}
 	case models.ContainerTaskOperationNetworkConnect,
 		models.ContainerTaskOperationNetworkDisconnect,
 		models.ContainerTaskOperationNetworkReconnect:

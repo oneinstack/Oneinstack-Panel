@@ -18,6 +18,8 @@ import (
 
 	"oneinstack/app"
 	"oneinstack/internal/models"
+	"oneinstack/internal/services/componentstate"
+	"oneinstack/internal/services/legacyoneinstack"
 	"oneinstack/internal/services/scriptregistry"
 
 	"gorm.io/gorm"
@@ -34,16 +36,18 @@ var (
 )
 
 type ComponentServiceDefinition struct {
-	Component     string   `json:"component"`
-	SoftwareKey   string   `json:"softwareKey"`
-	DisplayName   string   `json:"displayName"`
-	ServiceName   string   `json:"serviceName"`
-	RuntimeGroup  string   `json:"runtimeGroup,omitempty"`
-	ManageScopes  []string `json:"manageScopes,omitempty"`
-	readinessPort string
+	Component        string   `json:"component"`
+	SoftwareKey      string   `json:"softwareKey"`
+	DisplayName      string   `json:"displayName"`
+	ServiceName      string   `json:"serviceName"`
+	RuntimeGroup     string   `json:"runtimeGroup,omitempty"`
+	ManageScopes     []string `json:"manageScopes,omitempty"`
+	readinessPort    string
+	readinessVersion string
 }
 
 type ComponentServiceProbe struct {
+	BinaryPath       string   `json:"binaryPath,omitempty"`
 	Component        string   `json:"component"`
 	ServiceName      string   `json:"serviceName"`
 	LoadState        string   `json:"loadState"`
@@ -296,6 +300,19 @@ func serviceIdentityName(name string) string {
 }
 
 func serviceUnitCandidates(definition ComponentServiceDefinition) []string {
+	if definition.Component == "php" && definition.readinessVersion != "" {
+		params := installedServiceInstallParams("php", "php", definition.readinessVersion)
+		if slot := componentstate.PHPRuntimeSlot(params.Version, params.Parameters); slot != "default" && slot != "invalid" {
+			return []string{"php-fpm-" + slot + ".service"}
+		}
+		if name := installParameterValue(params.Parameters, "service-name", "serviceName"); name != "" {
+			return []string{serviceUnitName(name)}
+		}
+		if name := phpServiceNameForVersion(params.Version); name != "" {
+			return []string{serviceUnitName(name)}
+		}
+		return []string{"php-fpm.service"}
+	}
 	names := []string{serviceUnitName(definition.ServiceName)}
 	if strings.EqualFold(strings.TrimSpace(definition.Component), "php") {
 		params := installedServiceInstallParams(definition.SoftwareKey, definition.Component, "")
@@ -346,6 +363,70 @@ func activeServiceUnit(ctx context.Context, definition ComponentServiceDefinitio
 		}
 	}
 	return ""
+}
+
+// InspectHostService reads unit existence even for stopped/failed external
+// installations. It never imports an installation or grants management rights.
+func InspectHostService(ctx context.Context, definition ComponentServiceDefinition) (ComponentServiceProbe, bool, error) {
+	var selected ComponentServiceProbe
+	var selectedExec string
+	for _, unit := range serviceUnitCandidates(definition) {
+		output, err := exec.CommandContext(ctx, "systemctl", "show", unit,
+			"--property=LoadState,ActiveState,SubState,UnitFileState,ExecStart").Output()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ComponentServiceProbe{}, false, ctx.Err()
+			}
+			continue
+		}
+		fields := make(map[string]string)
+		for _, line := range strings.Split(string(output), "\n") {
+			key, value, ok := strings.Cut(line, "=")
+			if ok {
+				fields[key] = value
+			}
+		}
+		if fields["LoadState"] == "" || fields["LoadState"] == "not-found" {
+			continue
+		}
+		probe := ComponentServiceProbe{
+			Component: definition.Component, ServiceName: serviceIdentityName(unit),
+			LoadState: fields["LoadState"], ActiveState: fields["ActiveState"],
+			SubState: fields["SubState"], UnitFileState: fields["UnitFileState"],
+			Ownership: "external", PackageSource: "external", AvailableActions: []string{},
+		}
+		if selected.ServiceName == "" || probe.ActiveState == "active" {
+			selected, selectedExec = probe, fields["ExecStart"]
+		}
+		if probe.ActiveState == "active" {
+			break
+		}
+	}
+	if selected.ServiceName == "" {
+		return ComponentServiceProbe{}, false, nil
+	}
+	if match := regexp.MustCompile(`(?:^|[ {;])path=([^ ;}]+)`).FindStringSubmatch(selectedExec); len(match) == 2 && filepath.IsAbs(match[1]) {
+		selected.BinaryPath = match[1]
+	}
+	if definition.Component == "nginx" || definition.Component == "openresty" || definition.Component == "tengine" {
+		identity, err := InspectWebBinary(ctx, selected.BinaryPath)
+		if err != nil {
+			return selected, true, err
+		}
+		if identity.Component != definition.Component {
+			return selected, true, errors.New("unit 的实际 Web 二进制与组件身份不一致")
+		}
+		selected.BinaryPath, selected.RuntimeVersion = identity.BinaryPath, identity.Version
+	}
+	if definition.Component == "redis" {
+		// The unit's executable is authoritative; a catalog or an old managed
+		// directory may describe a different Redis from the service actually used.
+		match := regexp.MustCompile(`(?:^|[ {;])path=([^ ;}]+)`).FindStringSubmatch(selectedExec)
+		if len(match) == 2 && filepath.IsAbs(match[1]) && filepath.Base(match[1]) == "redis-server" {
+			selected.RuntimeVersion = legacyoneinstack.RuntimeVersion(ctx, legacyoneinstack.Component{ID: "redis", Binary: match[1]})
+		}
+	}
+	return selected, true, nil
 }
 
 // verifyServiceActionReady checks the runtime result of a successful service
@@ -417,9 +498,11 @@ func waitForPHPFPMReady(ctx context.Context, configuredSocket ...string) error {
 			paths = append(paths, strings.TrimSpace(configured))
 		}
 	}
-	paths = append(paths, phpFPMDefaultSocket, "/run/php/php-fpm.sock")
-	if matches, err := filepath.Glob("/run/php/php*-fpm.sock"); err == nil {
-		paths = append(paths, matches...)
+	if len(paths) == 0 {
+		paths = append(paths, phpFPMDefaultSocket, "/run/php/php-fpm.sock")
+		if matches, err := filepath.Glob("/run/php/php*-fpm.sock"); err == nil {
+			paths = append(paths, matches...)
+		}
 	}
 	paths = uniqueStrings(paths)
 	var lastErr error
@@ -454,7 +537,10 @@ func waitForPHPFPMReady(ctx context.Context, configuredSocket ...string) error {
 }
 
 func managedPHPFPMReadinessSocket(definition ComponentServiceDefinition) string {
-	params := installedServiceInstallParams(definition.SoftwareKey, definition.Component, "")
+	params := installedServiceInstallParams(definition.SoftwareKey, definition.Component, definition.readinessVersion)
+	if slot := componentstate.PHPRuntimeSlot(params.Version, params.Parameters); slot != "default" && slot != "invalid" {
+		return "/dev/shm/php-" + slot + ".sock"
+	}
 	return installParameterValue(params.Parameters, "socket-path", "socketPath", "SOCKET_PATH")
 }
 
@@ -727,6 +813,9 @@ func (installer *Installer) inspectPreparedService(ctx context.Context, definiti
 	if err != nil {
 		return ComponentServiceProbe{}, err
 	}
+	if definition.Component == "php" {
+		definition.readinessVersion = params.Version
+	}
 	probe, err := parseComponentServiceProbe(output, definition)
 	if err != nil {
 		return ComponentServiceProbe{}, err
@@ -899,7 +988,7 @@ func parseComponentServiceProbe(
 	}
 	return ComponentServiceProbe{
 		Component:       definition.Component,
-		ServiceName:     definition.ServiceName,
+		ServiceName:     serviceIdentityName(fields["service"]),
 		LoadState:       fields["load_state"],
 		ActiveState:     fields["active_state"],
 		SubState:        fields["sub_state"],
@@ -919,6 +1008,14 @@ func serviceProbeIdentityMatches(
 ) bool {
 	expected := serviceIdentityName(definition.ServiceName)
 	actual := serviceIdentityName(serviceName)
+	if definition.Component == "php" && definition.readinessVersion != "" {
+		for _, candidate := range serviceUnitCandidates(definition) {
+			if serviceIdentityName(candidate) == actual {
+				return true
+			}
+		}
+		return false
+	}
 	if expected != "" && expected == actual {
 		return true
 	}

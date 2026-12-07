@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
 	DatabaseTaskStatusQueued      = "queued"
@@ -20,6 +23,8 @@ const (
 // DatabaseTask stores the durable state of a MySQL backup or restore
 // operation. Filesystem paths are deliberately excluded from API responses.
 type DatabaseTask struct {
+	CrossDatabase   bool       `json:"crossDatabase" gorm:"not null;default:false"`
+	TargetRevision  string     `json:"-" gorm:"size:64"`
 	ID              string     `json:"id" gorm:"primaryKey;size:36"`
 	Operation       string     `json:"operation" gorm:"size:16;not null"`
 	LibraryID       int64      `json:"libraryId" gorm:"not null;index:idx_database_task_library_created"`
@@ -95,4 +100,14 @@ func ActiveDatabaseTaskStatuses() []string {
 		DatabaseTaskStatusRunning,
 		DatabaseTaskStatusCanceling,
 	}
+}
+
+// MarshalJSON keeps the legacy task id while distinguishing the created resource.
+func (task DatabaseTask) MarshalJSON() ([]byte, error) {
+	type taskAlias DatabaseTask
+	return json.Marshal(struct {
+		taskAlias
+		TaskID     string `json:"taskId"`
+		ResourceID string `json:"resourceId,omitempty"`
+	}{taskAlias: taskAlias(task), TaskID: task.ID, ResourceID: task.ResultBackupID})
 }

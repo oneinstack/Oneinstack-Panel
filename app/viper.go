@@ -68,6 +68,7 @@ system:
     dataPath: "/data/db/"
     credentialKey: ""
     fileUploadMaxBytes: 104857600
+    fileChunkUploadMaxBytes: 1073741824
     fileEditMaxBytes: 10485760
     fileRootQuotaBytes: 0
     fileMinFreeBytes: 1073741824
@@ -180,6 +181,7 @@ func LoadConfig(path ...string) (*viper.Viper, error) {
 	v.SetDefault("system.panelEntryEnabled", false)
 	v.SetDefault("system.panelEntryPath", "")
 	v.SetDefault("system.fileUploadMaxBytes", int64(100<<20))
+	v.SetDefault("system.fileChunkUploadMaxBytes", int64(1<<30))
 	v.SetDefault("system.fileEditMaxBytes", int64(10<<20))
 	v.SetDefault("system.fileRootQuotaBytes", int64(0))
 	v.SetDefault("system.fileMinFreeBytes", int64(1<<30))
@@ -280,6 +282,7 @@ func LoadConfig(path ...string) (*viper.Viper, error) {
 		"system.defaultPath":                      "ONEINSTACK_SYSTEM_DEFAULT_PATH",
 		"system.allowInsecureWebSocketInDev":      "ONEINSTACK_SYSTEM_ALLOW_INSECURE_WEBSOCKET_IN_DEV",
 		"system.allowInlineStyle":                 "ONEINSTACK_SYSTEM_ALLOW_INLINE_STYLE",
+		"system.fileChunkUploadMaxBytes":          "ONEINSTACK_SYSTEM_FILE_CHUNK_UPLOAD_MAX_BYTES",
 		"system.fileUploadMaxBytes":               "ONEINSTACK_SYSTEM_FILE_UPLOAD_MAX_BYTES",
 		"system.fileEditMaxBytes":                 "ONEINSTACK_SYSTEM_FILE_EDIT_MAX_BYTES",
 		"system.fileRootQuotaBytes":               "ONEINSTACK_SYSTEM_FILE_ROOT_QUOTA_BYTES",
@@ -1114,6 +1117,9 @@ func validateSystemConfig() error {
 	}
 	if strings.TrimSpace(system.DefaultPath) == "" {
 		return fmt.Errorf("validate config: system.defaultPath cannot be empty")
+	}
+	if system.FileChunkUploadMaxBytes < 0 {
+		return fmt.Errorf("validate config: system.fileChunkUploadMaxBytes cannot be negative")
 	}
 	if system.FileUploadMaxBytes <= 0 {
 		return fmt.Errorf("validate config: system.fileUploadMaxBytes must be greater than zero")

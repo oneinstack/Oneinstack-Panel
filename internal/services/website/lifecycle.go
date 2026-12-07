@@ -129,7 +129,7 @@ func (service *Service) SetEnabled(ctx context.Context, id int64, enabled bool) 
 	if publisherErr != nil {
 		return nil, publisherErr
 	}
-	publication, publishErr := publisher.Publish(ctx, changes)
+	publication, publishErr := publisher.publishWithLayoutRepair(ctx, changes)
 	if publishErr != nil {
 		return nil, publishErr
 	}

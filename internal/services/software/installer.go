@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"oneinstack/app"
 	"oneinstack/internal/models"
 	"oneinstack/internal/services/componentstate"
@@ -88,6 +90,19 @@ func (installer *Installer) install(ctx context.Context, params *input.InstallPa
 		app.DB().Model(&models.Software{}).
 			Where("`key` = ? AND installed = ?", params.Key, true).
 			Count(&installed)
+		if params.Key == "php" {
+			values := params.Parameters
+			if values == nil {
+				values = map[string]string{}
+			}
+			_, err := InstalledRuntime(app.DB(), params.Key, params.Version, values)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return "", err
+			}
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				installed = 0
+			}
+		}
 		if installed > 0 {
 			actionName = "upgrade"
 		}
@@ -145,6 +160,20 @@ func (installer *Installer) InstallTask(
 			Count(&installed).Error; err != nil {
 			return "", err
 		}
+		if params.Key == "php" {
+			values := params.Parameters
+			if values == nil {
+				values = map[string]string{}
+			}
+			_, err := InstalledRuntime(app.DB(), params.Key, params.Version, values)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return "", err
+			}
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				installed = 0
+			}
+		}
+
 		if installed > 0 {
 			actionName = "upgrade"
 		}
@@ -303,6 +332,8 @@ func canonicalInstallParameterName(value string) string {
 		return "run-group"
 	case "componentstatedir":
 		return "component-state-dir"
+	case "parallelruntime":
+		return "parallel-runtime"
 	case "phpmemorylimit":
 		return "php-memory-limit"
 	case "migrateexternalphp":
@@ -533,6 +564,9 @@ func (installer *Installer) ServiceActionTaskWithPackage(
 	if err != nil {
 		return logName, err
 	}
+	if definition.Component == "php" {
+		definition.readinessVersion = params.Version
+	}
 	if err := verifyServiceActionReady(ctx, definition, action); err != nil {
 		return logName, err
 	}
@@ -552,9 +586,11 @@ func (installer *Installer) RefreshInstalledRuntimeVersion(ctx context.Context, 
 	if runtimeVersion == "" || app.DB() == nil {
 		return runtimeVersion, nil
 	}
-	result := app.DB().WithContext(ctx).Model(&models.Software{}).
-		Where("installed = ? AND (`key` = ? OR component = ?)", true, component, component).
-		Updates(map[string]interface{}{"runtime_version": runtimeVersion})
+	query := app.DB().WithContext(ctx).Model(&models.Software{}).Where("installed = ? AND (`key` = ? OR component = ?)", true, component, component)
+	if component == "php" {
+		query = query.Where("install_version = ? OR version = ?", version, version)
+	}
+	result := query.Updates(map[string]interface{}{"runtime_version": runtimeVersion})
 	if result.Error != nil {
 		return "", result.Error
 	}
@@ -676,6 +712,16 @@ func (installer *Installer) getUninstallScript(
 	if err != nil {
 		return nil, nil, err
 	}
+	if softwareKey == "php" {
+		row, readErr := InstalledRuntime(app.DB(), softwareKey, params.Version, nil)
+		if readErr != nil {
+			return nil, nil, readErr
+		}
+		params.Version = strings.TrimSpace(row.InstallVersion)
+		if params.Version == "" {
+			params.Version = strings.TrimSpace(row.Version)
+		}
+	}
 	registry, err := scriptregistry.New(app.ONE_CONFIG.ScriptCenter)
 	if err != nil {
 		return nil, nil, err
@@ -728,8 +774,16 @@ func persistedUninstallParameters(softwareKey string, params *input.RemoveParams
 	result := make(map[string]string)
 	if app.DB() != nil {
 		var row models.Software
-		if err := app.DB().Where("`key` = ? AND installed = ?", softwareKey, true).
-			Order("install_time DESC, id DESC").First(&row).Error; err == nil {
+		var readErr error
+		if softwareKey == "php" {
+			row, readErr = InstalledRuntime(app.DB(), softwareKey, params.Version, nil)
+		} else {
+			readErr = app.DB().Where("`key` = ? AND installed = ?", softwareKey, true).Order("install_time DESC, id DESC").First(&row).Error
+		}
+		if readErr == nil {
+			if softwareKey == "php" {
+				result["parallel-runtime"] = "false"
+			}
 			var persisted map[string]string
 			if strings.TrimSpace(row.RuntimeParamsJSON) != "" &&
 				json.Unmarshal([]byte(row.RuntimeParamsJSON), &persisted) == nil {
@@ -1134,15 +1188,27 @@ func installedServiceInstallParams(key, component, version string) *input.Instal
 		return params
 	}
 	var row models.Software
-	query := app.DB().Where("installed = ?", true)
-	if strings.TrimSpace(key) != "" {
-		query = query.Where("(`key` = ? OR component = ?)", key, component)
-	}
-	if err := query.Order("id DESC").First(&row).Error; err != nil {
-		return params
+	if key == "php" && version != "" {
+		var err error
+		row, err = InstalledRuntime(app.DB(), key, version, nil)
+		if err != nil {
+			params.Parameters = map[string]string{componentstate.PHPRuntimeErrorParameter: "PHP_RUNTIME_STATE_INVALID: cannot select the installed PHP runtime"}
+			return params
+		}
+	} else {
+		query := app.DB().Where("installed = ?", true)
+		if strings.TrimSpace(key) != "" {
+			query = query.Where("(`key` = ? OR component = ?)", key, component)
+		}
+		if err := query.Order("id DESC").First(&row).Error; err != nil {
+			return params
+		}
 	}
 	if strings.TrimSpace(params.Version) == "" {
-		params.Version = strings.TrimSpace(row.Version)
+		params.Version = strings.TrimSpace(row.InstallVersion)
+		if params.Version == "" {
+			params.Version = strings.TrimSpace(row.Version)
+		}
 	}
 	params.Port = strings.TrimSpace(row.HttpPort)
 	if strings.TrimSpace(row.RuntimeParamsJSON) == "" {
@@ -1150,6 +1216,9 @@ func installedServiceInstallParams(key, component, version string) *input.Instal
 	}
 	var runtime map[string]string
 	if err := json.Unmarshal([]byte(row.RuntimeParamsJSON), &runtime); err != nil {
+		if key == "php" {
+			params.Parameters = map[string]string{componentstate.PHPRuntimeErrorParameter: "PHP_RUNTIME_STATE_INVALID: installed PHP runtime parameters are invalid"}
+		}
 		return params
 	}
 	params.Parameters = runtime
@@ -1394,6 +1463,10 @@ func (installer *Installer) setScriptParams(scriptInfo *script.ScriptInfo, param
 			}
 		}
 	}
+	if componentKey == "php" {
+		applyPHPInstanceParameters(scriptInfo, params)
+	}
+
 	if isManagedMySQLInstallKey(componentKey) {
 		// Older signed MySQL packages default both recovery switches to true.
 		// A missing form field must never authorize a root password change.

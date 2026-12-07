@@ -501,7 +501,7 @@ func composeConfigErrorMessage(err error) string {
 func composeErrorMessage(err error) string {
 	var composeErr *containerService.ComposeError
 	if errors.As(err, &composeErr) && composeErr.Message != "" {
-		return composeErr.Message
+		return composeErr.Error()
 	}
 	return "请检查 Compose 项目状态、配置文件权限和 Docker 运行时后重试。"
 }

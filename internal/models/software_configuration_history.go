@@ -20,6 +20,7 @@ type SoftwareConfigurationHistory struct {
 	Component       string     `json:"component" gorm:"size:64;not null;index:idx_software_config_component_created"`
 	SoftwareKey     string     `json:"softwareKey" gorm:"size:64;not null"`
 	SoftwareVersion string     `json:"softwareVersion" gorm:"size:64;not null"`
+	RuntimeSlot     string     `json:"runtimeSlot,omitempty" gorm:"size:32;not null;default:''"`
 	BaseRevision    string     `json:"baseRevision" gorm:"size:64;not null"`
 	BeforeJSON      string     `json:"-" gorm:"type:text;not null"`
 	AfterJSON       string     `json:"-" gorm:"type:text;not null"`

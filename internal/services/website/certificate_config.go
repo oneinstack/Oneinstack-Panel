@@ -1,0 +1,302 @@
+package website
+
+import (
+	"errors"
+	"fmt"
+	"oneinstack/internal/models"
+	"os"
+	"sort"
+	"strings"
+)
+
+type nginxConfigToken struct {
+	text              string
+	start, end, depth int
+}
+type nginxServerBlock struct {
+	start, end, open  int
+	names             string
+	tls               bool
+	sslListener       bool
+	plain             bool
+	certificates      [][2]int
+	hasCertificate    bool
+	hasCertificateKey bool
+	hsts              [][2]int
+}
+
+// Token spans retain custom configuration byte-for-byte. Quotes, escaped
+// characters, comments and ${variables} do not participate in brace balancing.
+func nginxConfigTokens(content string) ([]nginxConfigToken, error) {
+	var tokens []nginxConfigToken
+	depth := 0
+	for index := 0; index < len(content); {
+		if strings.ContainsRune(" \t\r\n", rune(content[index])) {
+			index++
+			continue
+		}
+		if content[index] == '#' {
+			for index < len(content) && content[index] != '\n' {
+				index++
+			}
+			continue
+		}
+		start := index
+		if strings.ContainsRune("{};", rune(content[index])) {
+			text := content[index : index+1]
+			if text == "}" {
+				depth--
+				if depth < 0 {
+					return nil, fmt.Errorf("配置大括号不匹配")
+				}
+			}
+			tokens = append(tokens, nginxConfigToken{text: text, start: start, end: index + 1, depth: depth})
+			if text == "{" {
+				depth++
+			}
+			index++
+			continue
+		}
+		var quote byte
+		for index < len(content) {
+			ch := content[index]
+			if ch == '\\' {
+				index += 2
+				if index > len(content) {
+					return nil, fmt.Errorf("配置转义字符不完整")
+				}
+				continue
+			}
+			if quote != 0 {
+				if ch == quote {
+					quote = 0
+				}
+				index++
+				continue
+			}
+			if ch == '"' || ch == '\'' {
+				quote = ch
+				index++
+				continue
+			}
+			if ch == '$' && index+1 < len(content) && content[index+1] == '{' {
+				end := strings.IndexByte(content[index+2:], '}')
+				if end < 0 {
+					return nil, fmt.Errorf("配置变量不完整")
+				}
+				index += end + 3
+				continue
+			}
+			if strings.ContainsRune(" \t\r\n{};#", rune(ch)) {
+				break
+			}
+			index++
+		}
+		if quote != 0 {
+			return nil, fmt.Errorf("配置引号不匹配")
+		}
+		tokens = append(tokens, nginxConfigToken{text: strings.Trim(content[start:index], "\"'"), start: start, end: index, depth: depth})
+	}
+	if depth != 0 {
+		return nil, fmt.Errorf("配置大括号不匹配")
+	}
+	return tokens, nil
+}
+
+func nginxServerBlocks(content string) ([]nginxServerBlock, error) {
+	tokens, err := nginxConfigTokens(content)
+	if err != nil {
+		return nil, err
+	}
+	var blocks []nginxServerBlock
+	for index := 0; index+1 < len(tokens); index++ {
+		if tokens[index].text != "server" || tokens[index].depth != 0 || tokens[index+1].text != "{" {
+			continue
+		}
+		block := nginxServerBlock{start: tokens[index].start, open: tokens[index+1].end}
+		var names []string
+		end := index + 2
+		for ; end < len(tokens); end++ {
+			if tokens[end].text == "}" && tokens[end].depth == 0 {
+				block.end = tokens[end].end
+				break
+			}
+			if tokens[end].depth != 1 || tokens[end].text == ";" || tokens[end].text == "}" {
+				continue
+			}
+			start := end
+			for end < len(tokens) && tokens[end].depth == 1 && tokens[end].text != ";" && tokens[end].text != "{" {
+				end++
+			}
+			if end >= len(tokens) {
+				return nil, fmt.Errorf("配置指令不完整")
+			}
+			if tokens[end].text != ";" {
+				continue
+			}
+			switch tokens[start].text {
+			case "server_name":
+				for i := start + 1; i < end; i++ {
+					names = append(names, strings.ToLower(tokens[i].text))
+				}
+			case "listen":
+				if start+1 < end {
+					address := tokens[start+1].text
+					if address == "443" || strings.HasSuffix(address, ":443") {
+						block.tls = true
+						for i := start + 2; i < end; i++ {
+							if tokens[i].text == "ssl" {
+								block.sslListener = true
+							}
+						}
+					} else {
+						block.plain = true
+					}
+				}
+			case "add_header":
+				if start+1 < end && strings.EqualFold(tokens[start+1].text, "Strict-Transport-Security") {
+					block.hsts = append(block.hsts, [2]int{tokens[start].start, tokens[end].end})
+				}
+			case "ssl":
+				if start+1 < end && tokens[start+1].text == "on" {
+					block.sslListener = true
+				}
+			case "ssl_certificate", "ssl_certificate_key":
+				block.certificates = append(block.certificates, [2]int{tokens[start].start, tokens[end].end})
+				if start+1 < end && strings.TrimSpace(tokens[start+1].text) != "" {
+					if tokens[start].text == "ssl_certificate" {
+						block.hasCertificate = true
+					}
+					if tokens[start].text == "ssl_certificate_key" {
+						block.hasCertificateKey = true
+					}
+				}
+			}
+		}
+		if block.end == 0 {
+			return nil, fmt.Errorf("配置 server 块不完整")
+		}
+		sort.Strings(names)
+		block.names = strings.Join(names, " ")
+		blocks = append(blocks, block)
+		index = end
+	}
+	return blocks, nil
+}
+
+// On a Panel certificate binding, reuse an existing same-domain HTTPS
+// server instead of appending another one through the general line merge.
+// Ambiguous domains/listeners are left untouched for an explicit config review.
+func mergeCertificateBindingConfig(previous, rendered, current string) (string, bool, error) {
+	if !strings.Contains(rendered, "ssl_certificate ") {
+		return "", false, nil
+	}
+	desired, err := nginxServerBlocks(rendered)
+	if err != nil {
+		return "", false, err
+	}
+	var target *nginxServerBlock
+	for index := range desired {
+		if desired[index].tls {
+			if target != nil {
+				return "", false, nil
+			}
+			target = &desired[index]
+		}
+	}
+	if target == nil {
+		return "", false, nil
+	}
+	actual, err := nginxServerBlocks(current)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: HTTPS 配置无法安全合并，请先在配置编辑器校验：%v", ErrWebsiteConflict, err)
+	}
+	var existing *nginxServerBlock
+	for index := range actual {
+		if actual[index].tls && actual[index].names == target.names {
+			if existing != nil || actual[index].plain {
+				return "", false, fmt.Errorf("%w: 同域名 HTTPS 配置存在多个或混用的 server 块，请先合并监听配置", ErrWebsiteConflict)
+			}
+			existing = &actual[index]
+		}
+	}
+	if existing == nil {
+		return "", false, nil
+	}
+	custom := current[existing.start:existing.end]
+	if strings.Contains(custom, "return 301 https://$host$request_uri;") || strings.Contains(custom, "return 308 https://$host$request_uri;") {
+		return "", false, fmt.Errorf("%w: 现有 HTTPS server 包含跳转到自身的规则，请先在配置编辑器移除循环跳转", ErrWebsiteConflict)
+	}
+	// Replace only certificate/key directives; retain custom locations, headers,
+	// protocol policy and logs in the HTTPS server.
+	previousHSTS := map[string]bool{}
+	if blocks, err := nginxServerBlocks(previous); err == nil {
+		for _, block := range blocks {
+			if block.tls && block.names == target.names {
+				for _, span := range block.hsts {
+					previousHSTS[previous[span[0]:span[1]]] = true
+				}
+			}
+		}
+	}
+	removals := append([][2]int(nil), existing.certificates...)
+	managedHSTS := len(existing.hsts) == 0
+	for _, span := range existing.hsts {
+		if previousHSTS[current[span[0]:span[1]]] {
+			removals = append(removals, span)
+			managedHSTS = true
+		}
+	}
+	var certificateDirectives strings.Builder
+	for _, span := range target.certificates {
+		certificateDirectives.WriteString("\n    " + rendered[span[0]:span[1]])
+	}
+	if managedHSTS {
+		for _, span := range target.hsts {
+			certificateDirectives.WriteString("\n    " + rendered[span[0]:span[1]])
+		}
+	}
+	sort.Slice(removals, func(i, j int) bool { return removals[i][0] < removals[j][0] })
+	for index := len(removals) - 1; index >= 0; index-- {
+		span := removals[index]
+		start, end := span[0]-existing.start, span[1]-existing.start
+		custom = custom[:start] + custom[end:]
+	}
+	open := existing.open - existing.start
+	custom = custom[:open] + certificateDirectives.String() + custom[open:]
+	withoutCustomTLS := current[:existing.start] + current[existing.end:]
+	withoutRenderedTLS := rendered[:target.start] + rendered[target.end:]
+	previousHTTP := previous
+	if strings.Contains(previous, "ssl_certificate ") {
+		blocks, err := nginxServerBlocks(previous)
+		if err != nil {
+			return "", false, err
+		}
+		for _, block := range blocks {
+			if block.tls && block.names == target.names {
+				previousHTTP = previous[:block.start] + previous[block.end:]
+				break
+			}
+		}
+	}
+	merged := mergeWebsiteSettingsConfig(previousHTTP, withoutRenderedTLS, withoutCustomTLS)
+	return strings.TrimSpace(merged) + "\n\n" + custom + "\n", true, nil
+}
+
+func (service *Service) preserveCustomCertificateConfig(site *models.Website, previous, rendered string) (string, error) {
+	configPath, err := service.ConfigFile(site)
+	if err != nil {
+		return "", err
+	}
+	current, err := readBoundedFile(configPath, maxWebServerConfigBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return rendered, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if merged, handled, err := mergeCertificateBindingConfig(previous, rendered, string(current)); handled || err != nil {
+		return merged, err
+	}
+	return mergeWebsiteSettingsConfig(previous, rendered, string(current)), nil
+}

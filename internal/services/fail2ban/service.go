@@ -458,6 +458,16 @@ func (s *Service) validateAndReload(ctx context.Context) error {
 	return nil
 }
 
+// ProtectionJailCount is a read-only runtime probe; unlike Status it does not
+// initialize migration or policy records while rendering a software card.
+func ProtectionJailCount(ctx context.Context) (int, error) {
+	output, err := run(ctx, "status")
+	if err != nil || !strings.Contains(output, "Jail list:") {
+		return 0, ErrUnavailable
+	}
+	return len(parseJailList(output)), nil
+}
+
 func (s *Service) Status(ctx context.Context) (*Status, error) {
 	result := &Status{Jails: []string{}}
 	if s == nil || s.db == nil {

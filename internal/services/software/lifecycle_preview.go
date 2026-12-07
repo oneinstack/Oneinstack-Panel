@@ -10,6 +10,7 @@ import (
 
 	"oneinstack/app"
 	"oneinstack/internal/models"
+	"oneinstack/internal/services/componentstate"
 	"oneinstack/internal/services/legacyoneinstack"
 	"oneinstack/internal/services/script"
 	"oneinstack/internal/services/scriptregistry"
@@ -54,6 +55,16 @@ func PreviewUninstallLifecycle(ctx context.Context, params *input.RemoveParams) 
 	component, softwareKey, err := componentForRemove(params.Name)
 	if err != nil {
 		return LifecyclePreview{}, err
+	}
+	if softwareKey == "php" {
+		row, readErr := InstalledRuntime(app.DB(), softwareKey, params.Version, nil)
+		if readErr != nil {
+			return LifecyclePreview{}, readErr
+		}
+		params.Version = row.InstallVersion
+		if params.Version == "" {
+			params.Version = row.Version
+		}
 	}
 	version := strings.TrimSpace(params.Version)
 	if version == "" {
@@ -110,6 +121,7 @@ func PreviewServiceLifecycle(
 	component string,
 	action string,
 	pin *scriptregistry.PackagePin,
+	requestedVersion ...string,
 ) (LifecyclePreview, error) {
 	action = strings.ToLower(strings.TrimSpace(action))
 	definition, err := ResolveServiceComponent(app.DB(), component)
@@ -126,6 +138,12 @@ func PreviewServiceLifecycle(
 	if err := app.DB().Where("installed = ? AND (`key` = ? OR component = ?)", true, definition.SoftwareKey, definition.Component).
 		Order("install_time DESC, id DESC").First(&row).Error; err != nil {
 		return LifecyclePreview{}, fmt.Errorf("read installed %s state: %w", definition.Component, err)
+	}
+	if definition.Component == "php" && len(requestedVersion) > 0 && requestedVersion[0] != "" {
+		row, err = InstalledRuntime(app.DB(), "php", requestedVersion[0], nil)
+		if err != nil {
+			return LifecyclePreview{}, err
+		}
 	}
 	version := strings.TrimSpace(row.InstallVersion)
 	if row.Origin == legacyoneinstack.Origin {
@@ -159,7 +177,30 @@ func PreviewServiceLifecycle(
 	if err != nil {
 		return LifecyclePreview{}, err
 	}
-	return lifecyclePreviewFromPackage(ctx, pkg, scriptInfo.PackagePin, version, action, "preserve", nil)
+	params := installedServiceInstallParams(definition.SoftwareKey, definition.Component, version)
+	NewInstaller().setScriptParams(scriptInfo, params)
+	if err := script.ValidateParameters(scriptInfo); err != nil {
+		return LifecyclePreview{}, err
+	}
+	result, err := lifecyclePreviewFromPackage(ctx, pkg, scriptInfo.PackagePin, version, action, "preserve", scriptInfo.Params)
+	if definition.Component == "php" {
+		_, values, readErr := installedPHPParameters(row)
+		if readErr != nil {
+			return LifecyclePreview{}, readErr
+		}
+		service := installParameterValue(values, "service-name", "serviceName")
+		if slot := componentstate.PHPRuntimeSlot(version, values); slot != "default" {
+			service = "php-fpm-" + slot
+		}
+		if service == "" {
+			service = phpServiceNameForVersion(version)
+		}
+		if service == "" {
+			service = "php-fpm"
+		}
+		result.Services = []string{service}
+	}
+	return result, err
 }
 
 func resolveLifecyclePackage(
@@ -223,6 +264,20 @@ func lifecyclePreviewFromPackage(
 		SoftwareVersion: softwareVersion,
 		PackagePin:      pin,
 	}
+	if manifest.Component.ID == "php" {
+		service := phpServiceNameForVersion(softwareVersion)
+		if parameters["PARALLEL_RUNTIME"] == "true" {
+			slot := componentstate.PHPRuntimeSlot(softwareVersion, map[string]string{"parallel-runtime": "true"})
+			if slot == "invalid" {
+				return LifecyclePreview{}, errors.New("PHP_RUNTIME_STATE_INVALID: invalid PHP runtime identity")
+			}
+			service = "php-fpm-" + slot
+		}
+		if service == "" {
+			service = "php-fpm"
+		}
+		result.Services = []string{service}
+	}
 	if manifest.Preview == nil {
 		return result, nil
 	}
@@ -236,7 +291,7 @@ func lifecyclePreviewFromPackage(
 	}
 	result.Rollback = rollback
 	for _, service := range manifest.Preview.Services {
-		if containsPreviewValue(service.Actions, action) {
+		if manifest.Component.ID != "php" && containsPreviewValue(service.Actions, action) {
 			result.Services = append(result.Services, service.Name)
 		}
 	}

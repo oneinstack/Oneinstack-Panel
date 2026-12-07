@@ -473,10 +473,18 @@ func (m *Manager) walkArchive(sourceRelative, format string, visit func(archiveE
 			if nextErr != nil {
 				return normalizeArchiveError(nextErr)
 			}
+			// Global PAX records describe archive metadata, not filesystem
+			// objects. Git archives commonly include one before the payload.
+			if header.Typeflag == tar.TypeXGlobalHeader {
+				continue
+			}
 			dir := header.Typeflag == tar.TypeDir
 			regular := header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA
 			if !dir && !regular {
 				return ErrArchiveUnsupportedEntry
+			}
+			if dir && (header.Name == "." || header.Name == "./") {
+				continue
 			}
 			if err := visit(archiveEntry{name: header.Name, dir: dir, size: header.Size, mode: header.FileInfo().Mode(), open: func() (io.ReadCloser, error) {
 				return io.NopCloser(reader), nil

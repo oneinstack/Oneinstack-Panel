@@ -20,6 +20,7 @@ var operationPermissions = map[string]string{
 	"fail2ban.policy_change":          PermissionSecurityWrite,
 	"fail2ban.ban":                    PermissionSecurityWrite,
 	"fail2ban.unban":                  PermissionSecurityWrite,
+	"process.terminate":               PermissionProcessTerminate,
 	"panel.network":                   PermissionSystemWrite,
 	"artifact.cleanup":                PermissionSystemWrite,
 	"container.create":                PermissionContainerWrite,

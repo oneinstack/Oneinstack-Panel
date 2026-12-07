@@ -11,6 +11,8 @@ type UpdateUserRequest struct {
 }
 
 type ResetPasswordRequest struct {
+	ID              *int64 `json:"id"`
+	UserID          *int64 `json:"userId"`
 	CurrentPassword string `json:"currentPassword"`
 	Password        string `json:"password"`
 }
@@ -57,7 +59,7 @@ type AccessMenuStatusRequest struct {
 }
 
 type AccessResetUserPasswordRequest struct {
-	Password string `json:"password"`
+	Password string `json:"password" binding:"required,min=8,max=72"`
 }
 
 type ApprovalReviewRequest struct {

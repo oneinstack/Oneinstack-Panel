@@ -416,6 +416,9 @@ func (installer *Installer) resolveInstallParams(ctx context.Context, params *in
 		if err := resolvePHPInstallVersion(params); err != nil {
 			return nil, err
 		}
+		if err := validatePHPParallelTarget(app.DB(), params.Version, params.Parameters); err != nil {
+			return nil, err
+		}
 	}
 	if params.Version == "" {
 		return nil, &InstallParameterError{Field: "version", Message: "is required"}

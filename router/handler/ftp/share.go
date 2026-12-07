@@ -66,7 +66,7 @@ func CreateFileShare(c *gin.Context) {
 		return
 	}
 	if !info.Mode().IsRegular() || lstat.Mode()&os.ModeSymlink != 0 {
-		handleFileError(c, filemanager.ErrNotRegular, "仅支持分享普通文件")
+		handleFileError(c, filemanager.ErrNotRegular, "仅支持直接分享普通文件；目录请先压缩为 ZIP，再分享生成的压缩文件")
 		return
 	}
 

@@ -13,6 +13,7 @@ type Website struct {
 	ID                   int64      `json:"id"`
 	Name                 string     `json:"name"`
 	Domain               string     `json:"domain"`
+	ListenPort           int        `json:"listen_port,omitempty" gorm:"not null;default:0"`
 	Dir                  string     `json:"dir"`
 	Remark               string     `json:"remark"`
 	RootDir              string     `json:"root_dir"`
@@ -29,6 +30,9 @@ type Website struct {
 	DisabledReason       string     `json:"disabled_reason,omitempty" gorm:"size:32"`
 	TodayTrafficBytes    int64      `json:"today_traffic_bytes" gorm:"-"`
 	TodayRequests        int64      `json:"today_requests" gorm:"-"`
+	SSLConfigKnown       bool       `json:"ssl_config_known" gorm:"-"`
+	SSLConfigured        bool       `json:"ssl_configured" gorm:"-"`
+	SSLConfigSource      string     `json:"ssl_config_source,omitempty" gorm:"-"`
 	SSLEnabled           bool       `json:"ssl_enabled" gorm:"-"`
 	CertificateStatus    string     `json:"certificate_status,omitempty" gorm:"-"`
 	CertificateExpiresAt *time.Time `json:"certificate_expires_at,omitempty" gorm:"-"`

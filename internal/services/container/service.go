@@ -2062,10 +2062,19 @@ func (s *Service) CleanupContainers(ctx context.Context, confirm bool) (string, 
 }
 
 func (s *Service) PruneImages(ctx context.Context, confirm bool) (string, error) {
+	return s.PruneUnusedImages(ctx, confirm, false)
+}
+
+// All remains explicit: the legacy endpoint only removed dangling images.
+func (s *Service) PruneUnusedImages(ctx context.Context, confirm, all bool) (string, error) {
 	if !confirm {
 		return "", errors.New("清理镜像需要 confirm=true")
 	}
-	return s.run(ctx, "image", "prune", "--force")
+	args := []string{"image", "prune", "--force"}
+	if all {
+		args = append(args, "--all")
+	}
+	return s.run(ctx, args...)
 }
 
 func (s *Service) PruneBuildCache(ctx context.Context, confirm bool) (string, error) {

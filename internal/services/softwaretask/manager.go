@@ -330,6 +330,11 @@ func (m *Manager) SubmitUninstallWithResolvedPackage(
 	if err != nil {
 		return nil, err
 	}
+	if key == "php" {
+		if owners := activeRuntimeGroupOwners(context.Background(), "web-server", ""); len(owners) > 0 {
+			return nil, &RuntimeDependencyBusyError{OwnerService: owners[0].ServiceName}
+		}
+	}
 	return m.submit(InstallRequest{
 		Operation:       "uninstall",
 		Key:             key,
@@ -362,8 +367,13 @@ func (m *Manager) SubmitServiceActionWithConfirmation(
 	switchRequested bool,
 	confirmation string,
 	requestedBy int64,
+	versions ...string,
 ) (*models.SoftwareTask, error) {
-	return m.SubmitServiceActionWithResolvedPackage(component, action, switchRequested, confirmation, nil, requestedBy)
+	version := ""
+	if len(versions) > 0 {
+		version = strings.TrimSpace(versions[0])
+	}
+	return m.submitServiceAction(component, action, switchRequested, confirmation, nil, requestedBy, version)
 }
 
 func (m *Manager) SubmitServiceActionWithResolvedPackage(
@@ -374,6 +384,16 @@ func (m *Manager) SubmitServiceActionWithResolvedPackage(
 	pin *scriptregistry.PackagePin,
 	requestedBy int64,
 	idempotencyKey ...string,
+) (*models.SoftwareTask, error) {
+	version := ""
+	if pin != nil {
+		version = pin.SoftwareVersion
+	}
+	return m.submitServiceAction(component, action, switchRequested, confirmation, pin, requestedBy, version, idempotencyKey...)
+}
+
+func (m *Manager) submitServiceAction(component, action string, switchRequested bool, confirmation string,
+	pin *scriptregistry.PackagePin, requestedBy int64, version string, idempotencyKey ...string,
 ) (*models.SoftwareTask, error) {
 	key, err := m.softwareKeyForService(component)
 	if err != nil {
@@ -392,10 +412,6 @@ func (m *Manager) SubmitServiceActionWithResolvedPackage(
 		if len(owners) > 0 {
 			return nil, &RuntimeDependencyBusyError{OwnerService: owners[0].ServiceName}
 		}
-	}
-	version := ""
-	if len(idempotencyKey) > 0 && pin != nil {
-		version = pin.SoftwareVersion
 	}
 	return m.submit(InstallRequest{
 		IdempotencyKey:  firstIdempotencyKey(idempotencyKey),
@@ -427,6 +443,7 @@ func (m *Manager) SubmitConfigurationWithConfirmation(
 	restoreFromID string,
 	confirmation string,
 	requestedBy int64,
+	versions ...string,
 ) (*models.SoftwareTask, error) {
 	key, err := m.softwareKeyForService(component)
 	if err != nil {
@@ -436,8 +453,13 @@ func (m *Manager) SubmitConfigurationWithConfirmation(
 		strings.TrimSpace(confirmation) != safeservice.DisableConfirmation {
 		return nil, fmt.Errorf("FIREWALL_CONFIRMATION_REQUIRED: firewalld 配置变更需要输入确认文本 %s", safeservice.DisableConfirmation)
 	}
+	version := ""
+	if len(versions) > 0 {
+		version = strings.TrimSpace(versions[0])
+	}
 	return m.submit(InstallRequest{
 		Operation:             "configure",
+		Version:               version,
 		Key:                   key,
 		Confirmation:          strings.TrimSpace(confirmation),
 		Revision:              strings.TrimSpace(revision),
@@ -628,14 +650,23 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 
 	operation := request.Operation
 	var installed models.Software
-	installedResult := m.db.
-		Where("`key` = ? AND installed = ?", request.Key, true).
-		First(&installed)
-	if installedResult.Error != nil && !errors.Is(installedResult.Error, gorm.ErrRecordNotFound) {
-		return nil, fmt.Errorf("check installed software: %w", installedResult.Error)
+	var installedErr error
+	if request.Key == "php" {
+		values := request.Parameters
+		if request.Operation != "install" && request.Operation != "upgrade" {
+			values = nil
+		} else if values == nil {
+			values = map[string]string{}
+		}
+		installed, installedErr = softwareService.InstalledRuntime(m.db, request.Key, request.Version, values)
+	} else {
+		installedErr = m.db.Where("`key` = ? AND installed = ?", request.Key, true).First(&installed).Error
+	}
+	if installedErr != nil && !errors.Is(installedErr, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("check installed software: %w", installedErr)
 	}
 	if request.Operation == "uninstall" || request.Operation == "redis_migrate" || isRuntimeOperation(request.Operation) {
-		if errors.Is(installedResult.Error, gorm.ErrRecordNotFound) {
+		if errors.Is(installedErr, gorm.ErrRecordNotFound) {
 			return nil, fmt.Errorf("software %s is not installed", component)
 		}
 		if request.Operation == "redis_migrate" && installed.Origin != legacyoneinstack.Origin {
@@ -663,7 +694,7 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 		if request.Version == "" {
 			return nil, errors.New("software key and version are required")
 		}
-		if installedResult.Error == nil {
+		if installedErr == nil {
 			installedVersion := strings.TrimSpace(installed.InstallVersion)
 			if installedVersion == "" {
 				installedVersion = strings.TrimSpace(installed.Version)
@@ -785,6 +816,16 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 			RequestedBy:     requestedBy,
 			CreatedAt:       now,
 			UpdatedAt:       now,
+		}
+		if component == "php" {
+			parameters, err := componentstate.ParsePHPRuntimeParameters(installed.RuntimeParamsJSON)
+			if err != nil {
+				return nil, err
+			}
+			configurationHistory.RuntimeSlot = componentstate.PHPRuntimeSlot(request.Version, parameters)
+			if configurationHistory.RuntimeSlot == "invalid" {
+				return nil, errors.New("PHP_RUNTIME_STATE_INVALID: invalid PHP runtime identity")
+			}
 		}
 	}
 	if err := m.db.Transaction(func(tx *gorm.DB) error {
@@ -1968,6 +2009,8 @@ func classifyExecutionError(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), strings.Contains(message, "timeout"), strings.Contains(message, "exceeded timeout"):
 		return "ACTION_TIMEOUT"
+	case strings.Contains(message, "signal: terminated"), strings.Contains(message, "signal: killed"):
+		return "SCRIPT_EXECUTION_FAILED"
 	case strings.Contains(message, "configuration revision conflict"),
 		strings.Contains(message, "changed since preview"),
 		strings.Contains(message, "configapply action failed: exit status 75"):
@@ -2032,6 +2075,9 @@ func safeErrorMessage(err error) string {
 		if message := sanitizeErrorMessage(userMessage.UserMessage()); message != "" {
 			return message
 		}
+	}
+	if message := strings.ToLower(err.Error()); strings.Contains(message, "signal: terminated") || strings.Contains(message, "signal: killed") {
+		return "组件脚本被系统信号终止，请查看任务阶段及日志，并核对主机是否重启、进程被手动终止或触发资源限制；终止信号本身不能确定根因"
 	}
 	if code := classifyExecutionErrorCode(err); code != "" {
 		if message := safeMessageForErrorCode(code); message != "" {

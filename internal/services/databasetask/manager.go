@@ -53,9 +53,11 @@ type connectionValidator interface {
 }
 
 type Request struct {
-	Operation string
-	LibraryID int64
-	BackupID  string
+	ExpectedTargetRevision string
+	CrossDatabase          bool
+	Operation              string
+	LibraryID              int64
+	BackupID               string
 }
 
 type queuedTask struct {
@@ -168,6 +170,8 @@ func (m *Manager) submit(request Request, requestedBy int64) (*models.DatabaseTa
 	if library.Type != "mysql" {
 		return nil, errors.New("database backup and restore currently support MySQL only")
 	}
+	var crossDatabase bool
+	var targetRevision string
 	if request.Operation == "restore" {
 		if request.BackupID == "" {
 			return nil, errors.New("source backup is required")
@@ -177,7 +181,28 @@ func (m *Manager) submit(request Request, requestedBy int64) (*models.DatabaseTa
 			return nil, err
 		}
 		if backup.LibraryID != library.ID || backup.DatabaseName != library.Name {
-			return nil, errors.New("backup does not belong to the selected database")
+			if !request.CrossDatabase {
+				return nil, errors.New("backup does not belong to the selected database; crossDatabase=true is required")
+			}
+			operator, ok := m.operator.(crossRestoreOperator)
+			if !ok {
+				return nil, errors.New("当前数据库执行器不支持跨库恢复")
+			}
+			var err error
+			targetRevision, err = DatabaseTargetRevision(m.db, &library)
+			if request.ExpectedTargetRevision != "" && targetRevision != request.ExpectedTargetRevision {
+				return nil, errors.New("跨库恢复目标已变化，请重新确认")
+			}
+			if err != nil {
+				return nil, err
+			}
+			validationContext, cancel := context.WithTimeout(context.Background(), databaseConnectionValidationTimeout)
+			err = operator.ValidateCrossRestore(validationContext, library.ID, library.Name, targetRevision)
+			cancel()
+			if err != nil {
+				return nil, err
+			}
+			crossDatabase = true
 		}
 	}
 	if validator, ok := m.operator.(connectionValidator); ok {
@@ -208,6 +233,7 @@ func (m *Manager) submit(request Request, requestedBy int64) (*models.DatabaseTa
 		message = "数据库恢复任务已进入队列"
 	}
 	task := &models.DatabaseTask{
+		CrossDatabase: crossDatabase, TargetRevision: targetRevision,
 		ID:             taskID,
 		Operation:      request.Operation,
 		LibraryID:      library.ID,
@@ -504,9 +530,19 @@ func (m *Manager) runRestore(
 	if err != nil {
 		return fmt.Errorf("verify restore source: %w", err)
 	}
-	if sourceBackup.LibraryID != task.LibraryID ||
-		sourceBackup.DatabaseName != task.DatabaseName {
+	if !task.CrossDatabase && (sourceBackup.LibraryID != task.LibraryID || sourceBackup.DatabaseName != task.DatabaseName) {
 		return errors.New("restore source does not belong to this database")
+	}
+	var crossOperator crossRestoreOperator
+	if task.CrossDatabase {
+		var ok bool
+		crossOperator, ok = m.operator.(crossRestoreOperator)
+		if !ok {
+			return errors.New("当前数据库执行器不支持跨库恢复")
+		}
+		if err := crossOperator.ValidateCrossRestore(ctx, task.LibraryID, task.DatabaseName, task.TargetRevision); err != nil {
+			return err
+		}
 	}
 	report(3, "恢复源校验完成，正在创建恢复前安全备份")
 
@@ -538,9 +574,12 @@ func (m *Manager) runRestore(
 	}
 
 	report(45, "安全备份已完成，开始恢复数据库")
-	err = m.operator.Restore(ctx, task.LibraryID, sourcePath, log, func(progress int, message string) {
-		report(scaleProgress(progress, 45, 95), message)
-	})
+	restoreProgress := func(progress int, message string) { report(scaleProgress(progress, 45, 95), message) }
+	if task.CrossDatabase {
+		err = crossOperator.RestoreCross(ctx, task.LibraryID, sourcePath, sourceBackup.DatabaseName, task.DatabaseName, task.TargetRevision, log, restoreProgress)
+	} else {
+		err = m.operator.Restore(ctx, task.LibraryID, sourcePath, log, restoreProgress)
+	}
 	if err != nil {
 		return err
 	}

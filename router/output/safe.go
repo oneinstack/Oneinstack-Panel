@@ -2,22 +2,23 @@ package output
 
 // IptablesStatus 结构体表示iptables的状态
 type IptablesStatus struct {
-	Install            bool               `json:"install"`
-	Enabled            bool               `json:"enabled"`
-	PingBlocked        bool               `json:"pingBlocked"`
-	Backend            string             `json:"backend"`
-	RuntimeBackend     string             `json:"runtimeBackend,omitempty"`
-	ManagedBackend     string             `json:"managedBackend,omitempty"`
-	Persistent         bool               `json:"persistent"`
-	CanToggle          bool               `json:"canToggle"`
-	CanManageOffline   bool               `json:"canManageOffline"`
-	RepairRequired     bool               `json:"repairRequired"`
-	Warning            string             `json:"warning,omitempty"`
-	PanelPort          int                `json:"panelPort"`
-	PanelPortProtected bool               `json:"panelPortProtected"`
-	ManagedPanelRule   bool               `json:"managedPanelRule"`
-	ManagedRuleCount   int64              `json:"managedRuleCount"`
-	Counts             FirewallRuleCounts `json:"counts"`
+	Install               bool               `json:"install"`
+	Enabled               bool               `json:"enabled"`
+	PingBlocked           bool               `json:"pingBlocked"`
+	Backend               string             `json:"backend"`
+	RuntimeBackend        string             `json:"runtimeBackend,omitempty"`
+	ManagedBackend        string             `json:"managedBackend,omitempty"`
+	Persistent            bool               `json:"persistent"`
+	CanToggle             bool               `json:"canToggle"`
+	CanManageOffline      bool               `json:"canManageOffline"`
+	RepairRequired        bool               `json:"repairRequired"`
+	Warning               string             `json:"warning,omitempty"`
+	ProtectedWebsitePorts []int              `json:"protectedWebsitePorts"`
+	PanelPort             int                `json:"panelPort"`
+	PanelPortProtected    bool               `json:"panelPortProtected"`
+	ManagedPanelRule      bool               `json:"managedPanelRule"`
+	ManagedRuleCount      int64              `json:"managedRuleCount"`
+	Counts                FirewallRuleCounts `json:"counts"`
 }
 
 type FirewallRuleCounts struct {

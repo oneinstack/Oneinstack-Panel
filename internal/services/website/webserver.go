@@ -423,6 +423,9 @@ func (manager *WebServerConfigManager) validateContent(
 	if strings.ContainsRune(content, 0) {
 		return errors.New("configuration contains a NUL byte")
 	}
+	if strings.HasPrefix(content, "\ufeff") {
+		return errors.New("配置文件包含 UTF-8 BOM，请以 UTF-8（无 BOM）编码保存后重试")
+	}
 	// A create preview validates a candidate file before it exists. Resolve the
 	// path lexically and inspect existing components for symlinks, while leaving
 	// creation of the missing directory/file to the execution publisher.
@@ -797,6 +800,9 @@ func (manager *WebServerConfigManager) Update(
 	if strings.ContainsRune(request.Content, 0) {
 		return WebServerConfigUpdateResult{}, errors.New("configuration contains a NUL byte")
 	}
+	if strings.HasPrefix(request.Content, "\ufeff") {
+		return WebServerConfigUpdateResult{}, errors.New("配置文件包含 UTF-8 BOM，请以 UTF-8（无 BOM）编码保存后重试")
+	}
 	if len(request.Revision) != sha256.Size*2 {
 		return WebServerConfigUpdateResult{}, errors.New("configuration revision is invalid")
 	}
@@ -1053,7 +1059,14 @@ func (manager *WebServerConfigManager) reload(ctx context.Context) error {
 		}
 		return manager.runCommand(timeoutCtx, "systemctl", "reload", manager.Server.ServiceName+".service")
 	}
-	return manager.run(timeoutCtx, "-s", "reload")
+	args := []string{"-s", "reload"}
+	if strings.TrimSpace(manager.Server.Prefix) != "" {
+		args = append(args, "-p", ensureTrailingSeparator(manager.Server.Prefix))
+	}
+	if strings.TrimSpace(manager.Server.MainConfigPath) != "" {
+		args = append(args, "-c", manager.Server.MainConfigPath)
+	}
+	return manager.run(timeoutCtx, args...)
 }
 
 func (manager *WebServerConfigManager) run(ctx context.Context, args ...string) error {

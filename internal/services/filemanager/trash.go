@@ -1,11 +1,13 @@
 package filemanager
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	pathpkg "path"
 	"sort"
@@ -52,6 +54,9 @@ func (m *Manager) MoveToTrash(virtualPath, deletedBy string) (TrashEntry, error)
 	if relative == "." {
 		return TrashEntry{}, ErrRootOperation
 	}
+	if err := m.validateRemovalPath(relative); err != nil {
+		return TrashEntry{}, err
+	}
 	info, err := m.root.Lstat(relative)
 	if err != nil {
 		return TrashEntry{}, err
@@ -95,6 +100,57 @@ func (m *Manager) ListTrash() ([]TrashEntry, error) {
 		return nil, err
 	}
 	return m.listTrashLocked()
+}
+
+// TrashUsage measures payload bytes only for the entries visible to this
+// request. Bounded partial results are marked as lower bounds, never as totals.
+func (m *Manager) TrashUsage(ctx context.Context, entries []TrashEntry) (int64, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	trashMu.Lock()
+	defer trashMu.Unlock()
+	var total int64
+	count, complete := 0, true
+	for _, item := range entries {
+		if _, err := m.Relative(item.OriginalPath); err != nil || validateTrashID(item.ID) != nil {
+			complete = false
+			continue
+		}
+		payload := pathpkg.Join(trashFilesDirectory, item.ID)
+		info, err := m.root.Lstat(payload)
+		if err != nil {
+			complete = false
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		err = fs.WalkDir(m.root.FS(), payload, func(_ string, entry fs.DirEntry, err error) error {
+			if err != nil || ctx.Err() != nil || count >= 100000 {
+				complete = false
+				return fs.SkipAll
+			}
+			count++
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			info, err := entry.Info()
+			if err != nil || !info.Mode().IsRegular() || info.Size() > math.MaxInt64-total {
+				complete = false
+				return nil
+			}
+			total += info.Size()
+			return nil
+		})
+		if err != nil {
+			complete = false
+		}
+		if ctx.Err() != nil || count >= 100000 {
+			complete = false
+			break
+		}
+	}
+	return total, complete
 }
 
 func (m *Manager) RestoreTrash(id string) (TrashEntry, error) {
@@ -291,6 +347,20 @@ func (m *Manager) EmptyTrash() (int, error) {
 
 	if err := m.ensureTrashDirectories(); err != nil {
 		return 0, err
+	}
+	if len(m.scopePrefixes) > 0 {
+		entries, err := m.listTrashLocked()
+		if err != nil {
+			return 0, err
+		}
+		deleted := 0
+		for _, entry := range entries {
+			if err := m.deleteTrashLocked(entry.ID); err != nil {
+				return deleted, err
+			}
+			deleted++
+		}
+		return deleted, nil
 	}
 	files, err := m.readInternalDirectory(trashFilesDirectory)
 	if err != nil {

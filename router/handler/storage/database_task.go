@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"mime"
 	"net/http"
 	"strconv"
@@ -23,9 +24,11 @@ import (
 const ApprovalActionDatabaseRestore = "database.restore"
 
 type RestoreApprovalPayload struct {
-	LibraryID   int64  `json:"libraryId"`
-	BackupID    string `json:"backupId"`
-	ConfirmName string `json:"confirmName"`
+	TargetRevision string `json:"targetRevision,omitempty"`
+	CrossDatabase  bool   `json:"crossDatabase"`
+	LibraryID      int64  `json:"libraryId"`
+	BackupID       string `json:"backupId"`
+	ConfirmName    string `json:"confirmName"`
 }
 
 func getDatabaseTaskManager() (*databasetask.Manager, error) {
@@ -61,7 +64,7 @@ func RestoreDatabaseBackup(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil ||
 		req.LibraryID <= 0 ||
 		strings.TrimSpace(req.BackupID) == "" {
-		core.HandleError(c, core.NewError(core.ErrBadRequest, "恢复参数不完整"))
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrBadRequest, "恢复参数不完整", "必填字段：libraryId（数据库 ID）、backupId（备份资源 ID）、confirmName（数据库名称）；任务 ID 不能代替 backupId"))
 		return
 	}
 	var library models.Library
@@ -83,9 +86,30 @@ func RestoreDatabaseBackup(c *gin.Context) {
 		handleDatabaseTaskError(c, err, "数据库备份不存在")
 		return
 	}
-	if backup.LibraryID != library.ID || backup.DatabaseName != library.Name {
-		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "当前仅支持恢复到原数据库；跨库导入请使用经过审核的迁移流程", "libraryId"))
+	crossAccess, _ := middleware.UserAccess(c)
+	crossDatabase := backup.LibraryID != library.ID || backup.DatabaseName != library.Name
+	if crossDatabase && !req.CrossDatabase {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "跨库恢复需要显式 crossDatabase=true，并确认目标数据库名称", "crossDatabase"))
 		return
+	}
+	if crossDatabase && backup.CreatedBy != userID && (crossAccess == nil || !canReadAllDatabaseTasks(crossAccess)) {
+		core.HandleError(c, core.NewError(core.ErrForbidden, "不能使用其他用户的备份进行跨库恢复"))
+		return
+	}
+	crossRevision := ""
+	if crossDatabase {
+		crossRevision, err = databasetask.DatabaseTargetRevision(app.DB(), &library)
+		if err != nil {
+			handleDatabaseTaskError(c, err, "读取跨库恢复目标失败")
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), storageOperationTimeout)
+		err = storageService.NewMySQLDatabaseOperator().ValidateCrossRestore(ctx, library.ID, library.Name, crossRevision)
+		cancel()
+		if err != nil {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "跨库恢复预检失败："+err.Error(), "libraryId"))
+			return
+		}
 	}
 	if shouldRequestDatabaseApproval(c) {
 		validationContext, cancel := context.WithTimeout(c.Request.Context(), storageOperationTimeout)
@@ -101,6 +125,7 @@ func RestoreDatabaseBackup(c *gin.Context) {
 			library.Name,
 			strconv.FormatInt(req.LibraryID, 10),
 			RestoreApprovalPayload{
+				CrossDatabase: req.CrossDatabase, TargetRevision: crossRevision,
 				LibraryID:   req.LibraryID,
 				BackupID:    req.BackupID,
 				ConfirmName: req.ConfirmName,
@@ -117,7 +142,7 @@ func RestoreDatabaseBackup(c *gin.Context) {
 		}))
 		return
 	}
-	task, err := manager.SubmitRestore(req.LibraryID, req.BackupID, userID)
+	task, err := manager.SubmitRestoreWithOptions(req.LibraryID, req.BackupID, req.CrossDatabase, userID, crossRevision)
 	if err != nil {
 		handleDatabaseTaskError(c, err, "创建数据库恢复任务失败")
 		return
@@ -362,7 +387,14 @@ func ExecuteRestoreApproval(payload RestoreApprovalPayload, requestedBy int64) (
 	if err != nil {
 		return nil, err
 	}
-	return manager.SubmitRestore(payload.LibraryID, payload.BackupID, requestedBy)
+	var library models.Library
+	if err := app.DB().First(&library, payload.LibraryID).Error; err != nil {
+		return nil, err
+	}
+	if library.Name != payload.ConfirmName {
+		return nil, errors.New("数据库确认名称已变化，请重新提交审批")
+	}
+	return manager.SubmitRestoreWithOptions(payload.LibraryID, payload.BackupID, payload.CrossDatabase, requestedBy, payload.TargetRevision)
 }
 
 // Keep context imported in this package's public startup surface so callers

@@ -260,7 +260,26 @@ func Cleanup(c *gin.Context) {
 	core.HandleSuccess(c, gin.H{"action": "container.dangerous.cleanup", "output": result})
 }
 
-func PruneImages(c *gin.Context)   { prune(c, "image", service.PruneImages) }
+func PruneImages(c *gin.Context) {
+	var request struct {
+		Confirm bool `json:"confirm"`
+		All     bool `json:"all"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		badRequest(c, err)
+		return
+	}
+	ctx, cancel := requestContext(c)
+	defer cancel()
+	result, err := service.PruneUnusedImages(ctx, request.Confirm, request.All)
+	if err != nil {
+		recordAction(c, "container.image.cleanup", http.StatusInternalServerError, err)
+		operationError(c, err)
+		return
+	}
+	recordAction(c, "container.image.cleanup", http.StatusOK, nil)
+	core.HandleSuccess(c, gin.H{"output": result, "all": request.All})
+}
 func PruneNetworks(c *gin.Context) { prune(c, "network", service.PruneNetworks) }
 func PruneVolumes(c *gin.Context)  { prune(c, "volume", service.PruneVolumes) }
 
@@ -1606,6 +1625,32 @@ func badRequest(c *gin.Context, err error) {
 }
 
 func operationError(c *gin.Context, err error) {
+	if errors.Is(err, containerService.ErrImagePreflightUnavailable) {
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrServiceUnavailable, "镜像预检暂不可用", "创建任务尚未入队，请检查网络或仓库认证，或先拉取本地镜像"))
+		return
+	}
+
+	// Classify user-correctable Docker failures before generic error handling.
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "no command specified") {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "镜像未声明 CMD/ENTRYPOINT，请填写 command 或 entrypoint", "command"))
+		return
+	}
+	if strings.Contains(lower, "confirm=true") || strings.Contains(lower, "force=true") {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "此操作需要 confirm=true；强制停止还需要 force=true", "confirm"))
+		return
+	}
+	if strings.Contains(lower, "not found") && (strings.Contains(lower, "error response from daemon: network ") || strings.Contains(lower, "error response from daemon: volume ")) {
+		core.HandleError(c, core.NewError(core.ErrNotFound, "容器资源不存在，请刷新列表"))
+		return
+	}
+	for _, marker := range []string{"no such container", "no such network", "no such volume", "no such image", "no such object"} {
+		if strings.Contains(lower, marker) {
+			core.HandleError(c, core.NewError(core.ErrNotFound, "容器资源不存在，请刷新列表"))
+			return
+		}
+	}
+
 	if errors.Is(err, containerService.ErrDockerConfigValidatorUnavailable) {
 		core.HandleError(c, core.NewErrorWithDetail(core.ErrServiceUnavailable, "Docker 配置预检不可用", "未找到可用的 dockerd 校验器，请先安装或修复 Docker；配置未保存，服务未重启。"))
 		return

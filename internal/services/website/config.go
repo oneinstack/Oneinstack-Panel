@@ -158,6 +158,13 @@ var siteTemplates = template.Must(template.New("nginx-sites").Parse(`
     }
 {{end}}
 {{define "proxy-content"}}
+    error_page 502 =502 @oneinstack_upstream_unavailable;
+    location @oneinstack_upstream_unavailable {
+        internal;
+        default_type text/plain;
+        charset utf-8;
+        return 502 "上游服务暂时不可用，请联系站点管理员检查上游进程、监听端口和网络连接。\nUpstream service unavailable. Please check the upstream process, listener and connectivity.\n";
+    }
     location / {
         proxy_pass {{.ProxyURL}};
         proxy_set_header Host {{.ProxyHost}};
@@ -335,6 +342,23 @@ func prepareWebsiteWithTLSAndSettings(
 	if err != nil {
 		return nil, err
 	}
+	if input.ListenPort < 0 || input.ListenPort > 65535 {
+		return nil, errors.New("website listen port must be between 1 and 65535")
+	}
+	// Canonical domains omit their :port suffix. Preserve the port separately
+	// so preview, toggling, certificate deployment and restoration do not reset
+	// a custom-port website to port 80. Explicit domain:port input takes priority.
+	explicitPort := false
+	for _, token := range strings.FieldsFunc(input.Domain, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' || r == '\t' || r == ' ' }) {
+		_, tokenPort, _ := normalizeDomainToken(token)
+		if tokenPort > 0 {
+			explicitPort = true
+			break
+		}
+	}
+	if !explicitPort && input.ListenPort > 0 {
+		port = input.ListenPort
+	}
 	primary := domains[0]
 	name := primary
 	if strings.HasPrefix(name, "*.") {
@@ -445,6 +469,7 @@ func prepareWebsiteWithTLSAndSettings(
 	result := *input
 	result.Name = name
 	result.Domain = strings.Join(domains, ",")
+	result.ListenPort = port
 	result.Type = siteType
 	result.Engine = engine
 	result.RootDir = rootDir
@@ -967,6 +992,7 @@ type Publisher struct {
 	preserveFileMetadata bool
 	restoredFileMetadata map[string]configSnapshot
 	requireMissingConfig bool
+	repairManagedLayout  bool
 }
 
 type configSnapshot struct {
@@ -978,11 +1004,32 @@ type configSnapshot struct {
 	ownerKnown bool
 }
 
+func (p *Publisher) managesNginxLayout() bool {
+	if p == nil || p.preserveFileMetadata {
+		return false
+	}
+	return p.Engine == "nginx" || p.Engine == "openresty" || p.Engine == "tengine"
+}
+
 type Publication struct {
-	publisher *Publisher
-	snapshots []configSnapshot
-	once      sync.Once
-	err       error
+	rollbackHooks []func(context.Context) error
+	publisher     *Publisher
+	snapshots     []configSnapshot
+	mainSnapshot  *configSnapshot
+	publishedMain []byte
+	once          sync.Once
+	err           error
+}
+
+// Only website operations whose preview includes the main-config change may
+// repair its layout. Certificate renewal and background restore keep it intact.
+func (p *Publisher) publishWithLayoutRepair(ctx context.Context, changes map[string]*string) (*Publication, error) {
+	if p == nil {
+		return nil, errors.New("Web server publisher is not configured")
+	}
+	publisher := *p
+	publisher.repairManagedLayout = true
+	return publisher.Publish(ctx, changes)
 }
 
 // Publish atomically replaces the requested config files, validates the whole
@@ -991,6 +1038,11 @@ type Publication struct {
 func (p *Publisher) Publish(ctx context.Context, changes map[string]*string) (*Publication, error) {
 	if p == nil || p.Runner == nil {
 		return nil, errors.New("Web server publisher is not configured")
+	}
+	// Legacy callers already hold this lock and keep their layout untouched.
+	if p.managesNginxLayout() {
+		webServerConfigMu.Lock()
+		defer webServerConfigMu.Unlock()
 	}
 	if len(changes) == 0 {
 		return nil, errors.New("Web server publication has no changes")
@@ -1064,7 +1116,7 @@ func (p *Publisher) Publish(ctx context.Context, changes map[string]*string) (*P
 			}
 			return nil, fmt.Errorf("prepare Caddy runtime config access failed; previous configuration restored: %w", err)
 		}
-		if p.CaddyLogPath != "" && caddyPublicationWritesConfig(changes) {
+		if p.CaddyLogPath != "" && publicationWritesConfig(changes) {
 			if err := ensureCaddyRuntimeLogAccess(p.CaddyLogPath); err != nil {
 				restoreErr := restorePublication(publication)
 				if restoreErr != nil {
@@ -1075,6 +1127,11 @@ func (p *Publisher) Publish(ctx context.Context, changes map[string]*string) (*P
 		}
 	}
 
+	if p.repairManagedLayout && p.managesNginxLayout() && publicationWritesConfig(changes) {
+		if err := publication.reorderManagedInclude(); err != nil {
+			return nil, errors.Join(err, restorePublication(publication))
+		}
+	}
 	if err := p.runEngine(ctx, "validate"); err != nil {
 		restoreErr := restorePublication(publication)
 		if restoreErr != nil {
@@ -1092,7 +1149,30 @@ func (p *Publisher) Publish(ctx context.Context, changes map[string]*string) (*P
 	return publication, nil
 }
 
-func caddyPublicationWritesConfig(changes map[string]*string) bool {
+// Repair historical Panel include ordering only inside a controlled publish,
+// with the main config participating in the same validation/reload rollback.
+func (publication *Publication) reorderManagedInclude() error {
+	p := publication.publisher
+	if p.MainConfigPath == "" {
+		return nil
+	}
+	snapshot, err := snapshotConfig(filepath.Base(p.MainConfigPath), p.MainConfigPath)
+	if err != nil || !snapshot.exists {
+		return err
+	}
+	updated, err := reorderManagedNginxInclude(string(snapshot.data), filepath.ToSlash(filepath.Clean(p.ConfigDir))+"/*.conf")
+	if err != nil || updated == string(snapshot.data) {
+		return err
+	}
+	publication.mainSnapshot = &snapshot
+	publication.publishedMain = []byte(updated)
+	if err := atomicWriteConfig(filepath.Dir(p.MainConfigPath), p.MainConfigPath, []byte(updated)); err != nil {
+		return err
+	}
+	return applyConfigFileMetadata(p.MainConfigPath, snapshot)
+}
+
+func publicationWritesConfig(changes map[string]*string) bool {
 	for _, content := range changes {
 		if content != nil {
 			return true
@@ -1106,12 +1186,21 @@ func (publication *Publication) Rollback(ctx context.Context) error {
 		return nil
 	}
 	publication.once.Do(func() {
+		if publication.publisher != nil && publication.publisher.managesNginxLayout() {
+			webServerConfigMu.Lock()
+			defer webServerConfigMu.Unlock()
+		}
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		rollbackCtx, cancel := context.WithTimeout(ctx, publishRollbackTimeout)
 		defer cancel()
-		publication.err = publication.restore(rollbackCtx)
+		if publication.publisher != nil {
+			publication.err = publication.restore(rollbackCtx)
+		}
+		for _, rollback := range publication.rollbackHooks {
+			publication.err = errors.Join(publication.err, rollback(rollbackCtx))
+		}
 	})
 	return publication.err
 }
@@ -1128,6 +1217,11 @@ func restorePublication(publication *Publication) error {
 func (publication *Publication) restore(ctx context.Context) error {
 	if publication == nil || publication.publisher == nil {
 		return nil
+	}
+	// Detect a main-config conflict before touching any vhosts, so an external
+	// edit cannot leave a partially rolled-back configuration on disk.
+	if err := publication.checkMainConfigForRestore(); err != nil {
+		return err
 	}
 	for _, snapshot := range publication.snapshots {
 		path := filepath.Join(publication.publisher.ConfigDir, snapshot.name)
@@ -1151,6 +1245,18 @@ func (publication *Publication) restore(ctx context.Context) error {
 			return fmt.Errorf("remove newly published Web server config: %w", err)
 		}
 	}
+	if snapshot := publication.mainSnapshot; snapshot != nil {
+		path := publication.publisher.MainConfigPath
+		if err := publication.checkMainConfigForRestore(); err != nil {
+			return err
+		}
+		if err := atomicWriteConfig(filepath.Dir(path), path, snapshot.data); err != nil {
+			return err
+		}
+		if err := applyConfigFileMetadata(path, *snapshot); err != nil {
+			return err
+		}
+	}
 	if strings.EqualFold(publication.publisher.Engine, "caddy") {
 		if err := ensureCaddyManagedConfigAccess(
 			publication.publisher.ConfigDir,
@@ -1164,6 +1270,19 @@ func (publication *Publication) restore(ctx context.Context) error {
 	}
 	if err := publication.publisher.runEngine(ctx, "reload"); err != nil {
 		return fmt.Errorf("reload restored Web server config: %w", err)
+	}
+	return nil
+}
+
+func (publication *Publication) checkMainConfigForRestore() error {
+	if snapshot := publication.mainSnapshot; snapshot != nil {
+		current, err := os.ReadFile(publication.publisher.MainConfigPath)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(current, publication.publishedMain) && !bytes.Equal(current, snapshot.data) {
+			return fmt.Errorf("%w: main configuration changed after publication; preserved external changes", ErrWebServerConfigConflict)
+		}
 	}
 	return nil
 }
@@ -1466,6 +1585,12 @@ func caddyGroupMatches(info os.FileInfo, gid int) bool {
 }
 
 func (p *Publisher) runNginx(ctx context.Context, args ...string) error {
+	// Reload the same main configuration that was inspected and validated.
+	// Using the binary's compiled default can signal an unrelated/stale PID
+	// when the active installation uses another prefix or configuration path.
+	if strings.TrimSpace(p.MainConfigPath) != "" {
+		args = append([]string{"-c", p.MainConfigPath}, args...)
+	}
 	output, err := p.Runner.Run(ctx, p.NginxBinary, args...)
 	return commandErrorForContext(ctx, output, err)
 }
@@ -1494,7 +1619,11 @@ func (p *Publisher) runEngine(ctx context.Context, operation string) error {
 }
 
 func validateNginxPublisher(ctx context.Context, publisher *Publisher) error {
-	return publisher.runValidationCommand(ctx, publisher.NginxBinary, "-t")
+	args := []string{"-t"}
+	if strings.TrimSpace(publisher.MainConfigPath) != "" {
+		args = append(args, "-c", publisher.MainConfigPath)
+	}
+	return publisher.runValidationCommand(ctx, publisher.NginxBinary, args...)
 }
 
 func reloadNginxPublisher(ctx context.Context, publisher *Publisher) error {

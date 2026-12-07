@@ -309,7 +309,7 @@ func CreateChannel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input monitorservice.ChannelInput
+	input := monitorservice.ChannelInput{Enabled: true}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		writeBadRequest(c, err)
 		return

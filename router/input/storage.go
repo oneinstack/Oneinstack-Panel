@@ -195,9 +195,10 @@ type DatabaseBackupParam struct {
 }
 
 type DatabaseRestoreParam struct {
-	LibraryID   int64  `json:"libraryId" binding:"required"`
-	BackupID    string `json:"backupId" binding:"required"`
-	ConfirmName string `json:"confirmName" binding:"required"`
+	CrossDatabase bool   `json:"crossDatabase"`
+	LibraryID     int64  `json:"libraryId" binding:"required"`
+	BackupID      string `json:"backupId" binding:"required"`
+	ConfirmName   string `json:"confirmName" binding:"required"`
 }
 
 type DeleteDatabaseBackupParam struct {

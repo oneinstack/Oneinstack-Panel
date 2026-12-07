@@ -1191,15 +1191,25 @@ func Remove(param *input.RemoveParams) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	stateQuery := app.DB().Model(&models.Software{}).Where("`key` = ? AND installed = ?", softwareKey, true)
+	if softwareKey == "php" {
+		row, readErr := InstalledRuntime(app.DB(), softwareKey, param.Version, nil)
+		if readErr != nil {
+			return false, readErr
+		}
+		param.Version = row.InstallVersion
+		if param.Version == "" {
+			param.Version = row.Version
+		}
+		stateQuery = stateQuery.Where("id = ?", row.Id)
+	}
 	installer := NewInstaller()
 	logFile, err := installer.Uninstall(param, false)
 	if err != nil {
-		app.DB().Model(&models.Software{}).
-			Where("`key` = ? AND installed = ?", softwareKey, true).
-			Updates(map[string]interface{}{"status": models.Soft_Status_Err, "log": logFile})
+		stateQuery.Updates(map[string]interface{}{"status": models.Soft_Status_Err, "log": logFile})
 		return false, err
 	}
-	tx := app.DB().Model(&models.Software{}).Where("`key` = ? AND installed = ?", softwareKey, true).Updates(map[string]interface{}{
+	tx := stateQuery.Updates(map[string]interface{}{
 		"status":                    models.Soft_Status_Default,
 		"log":                       logFile,
 		"installed":                 false,

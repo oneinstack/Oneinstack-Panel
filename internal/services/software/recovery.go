@@ -129,6 +129,17 @@ func InspectTaskRecovery(
 }
 
 func recoveryProcessRunning(ctx context.Context, component string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(component)) {
+	case "nginx", "openresty", "tengine":
+		runtimes, err := WebRuntimeProcesses(ctx)
+		for _, runtime := range runtimes {
+			if runtime.Component == component {
+				return true, nil
+			}
+		}
+		return false, err
+	}
+
 	var processNames []string
 	switch strings.ToLower(strings.TrimSpace(component)) {
 	case "nginx", "openresty", "tengine":

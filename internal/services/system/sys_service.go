@@ -589,6 +589,38 @@ func UpdateUser(userID int64, username string) error {
 	return nil
 }
 
+// ResetOtherUserPassword uses the same target-reset capability as the user
+// management endpoint. The caller's password authenticates the actor only.
+func ResetOtherUserPassword(actorID, targetID int64, currentPassword, newPassword string) (string, error) {
+	actorAccess, err := accessservice.NewService(app.DB()).LoadUserPermissions(actorID)
+	if err != nil {
+		return "", err
+	}
+	if !actorAccess.IsSuperAdmin {
+		return "", errors.New("只有超级管理员可以重置其他用户的密码")
+	}
+	if actorID <= 0 || targetID <= 0 || actorID == targetID {
+		return "", errors.New("目标用户无效")
+	}
+	if err := validatePasswordStrength(newPassword); err != nil {
+		return "", err
+	}
+	var actor, target models.User
+	if err := app.DB().First(&actor, actorID).Error; err != nil {
+		return "", err
+	}
+	if actor.MustChangePassword || !crypto.CheckPasswordHash(currentPassword, actor.Password) {
+		return "", ErrCurrentPasswordInvalid
+	}
+	if err := app.DB().First(&target, targetID).Error; err != nil {
+		return "", err
+	}
+	if err := accessservice.NewService(app.DB()).ResetUserPassword(targetID, newPassword); err != nil {
+		return "", err
+	}
+	return target.Username, nil
+}
+
 func ResetPassword(userID int64, currentPassword, newPassword string) error {
 	// 验证密码强度
 	if err := validatePasswordStrength(newPassword); err != nil {

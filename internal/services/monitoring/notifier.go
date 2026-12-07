@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -146,7 +148,23 @@ func (sender *WebhookSender) Send(
 	response, err := sender.client.Do(request)
 	if err != nil {
 		// net/http errors can contain the full URL, including query-string tokens.
-		return errors.New("webhook request failed")
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("webhook request timed out")
+		}
+		var networkError net.Error
+		if errors.As(err, &networkError) && networkError.Timeout() {
+			return errors.New("webhook request timed out")
+		}
+		var dnsError *net.DNSError
+		if errors.As(err, &dnsError) {
+			return errors.New("webhook DNS resolution failed")
+		}
+		var certificateError *tls.CertificateVerificationError
+		var unknownAuthority x509.UnknownAuthorityError
+		if errors.As(err, &certificateError) || errors.As(err, &unknownAuthority) {
+			return errors.New("webhook TLS certificate verification failed")
+		}
+		return errors.New("webhook connection failed; check network connectivity and TLS configuration")
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))

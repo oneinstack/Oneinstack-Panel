@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +78,11 @@ func (s *Service) Status(ctx context.Context) (*output.IptablesStatus, error) {
 		CanManageOffline: state.CanManageOffline,
 		RepairRequired:   state.RepairRequired,
 		Warning:          state.Warning, PanelPort: s.panelPort,
+	}
+	if ports, err := s.ProtectedWebsitePorts(ctx); err == nil {
+		status.ProtectedWebsitePorts = ports
+	} else {
+		status.Warning = appendWarning(status.Warning, err.Error())
 	}
 	if s.db != nil {
 		if err := s.CleanupUninstalledBackend(BackendFirewalld); err != nil {
@@ -625,6 +631,9 @@ func (s *Service) SetEnabled(ctx context.Context, enabled bool, confirmation str
 	}
 	if state.Enabled == enabled {
 		if enabled && (state.Name == BackendUFW || state.Name == BackendFirewalld) {
+			if _, _, err := s.ensureEntryRules(ctx, state); err != nil {
+				return err
+			}
 			return s.reconcileEnabledRules(ctx, state)
 		}
 		return nil
@@ -645,14 +654,16 @@ func (s *Service) SetEnabled(ctx context.Context, enabled bool, confirmation str
 		if err := s.validateActiveCollisions(ctx); err != nil {
 			return err
 		}
-		created, operations, err := s.ensurePanelRule(ctx, state)
+		created, operations, err := s.ensureEntryRules(ctx, state)
 		if err != nil {
 			return err
 		}
 		if err := s.toggleBackend(ctx, state.Name, true); err != nil {
-			if created != nil {
+			if len(created) > 0 {
 				s.rollbackOperations(ctx, operations)
-				_ = s.db.Delete(&models.IptablesRule{}, created.ID).Error
+				for _, rule := range created {
+					_ = s.db.Delete(&models.IptablesRule{}, rule.ID).Error
+				}
 			}
 			return err
 		}
@@ -660,9 +671,11 @@ func (s *Service) SetEnabled(ctx context.Context, enabled bool, confirmation str
 		activeState.Enabled = true
 		if err := s.reconcileEnabledRules(ctx, activeState); err != nil {
 			stopErr := s.toggleBackend(ctx, state.Name, false)
-			if created != nil {
+			if len(created) > 0 {
 				s.rollbackOperations(ctx, operations)
-				_ = s.db.Delete(&models.IptablesRule{}, created.ID).Error
+				for _, rule := range created {
+					_ = s.db.Delete(&models.IptablesRule{}, rule.ID).Error
+				}
 			}
 			if stopErr != nil {
 				return fmt.Errorf("防火墙已启动，但同步已有规则失败且回退失败: %v; %w", stopErr, err)
@@ -816,6 +829,9 @@ func (s *Service) ensureProtectedPort(ctx context.Context, state backendState, p
 		Direction: "in", Protocol: "tcp", Strategy: "allow",
 		IPs: "0.0.0.0/0", Ports: fmt.Sprint(port), State: 1,
 		Remark: panelRuleRemark, Backend: state.Name, Token: uuid.NewString(), Protected: true,
+	}
+	if port != s.panelPort {
+		rule.Remark = "网站访问端口保护"
 	}
 	normalized, err := normalizeRule(rule, s.panelPort)
 	if err != nil {
@@ -1209,4 +1225,87 @@ func uniqueIDs(ids []int64) []int64 {
 		result = append(result, id)
 	}
 	return result
+}
+
+// ProtectedWebsitePorts only preserves externally listening site entry ports.
+// Database, Redis and arbitrary local listeners are never opened implicitly.
+func (s *Service) ProtectedWebsitePorts(ctx context.Context) ([]int, error) {
+	if s.db == nil || !s.db.Migrator().HasTable(&models.Website{}) {
+		return nil, nil
+	}
+	var sites []models.Website
+	if err := s.db.Where("enabled = ?", true).Find(&sites).Error; err != nil {
+		return nil, err
+	}
+	if len(sites) == 0 {
+		return nil, nil
+	}
+	output, err := s.runner.Run(ctx, "ss", "-H", "-lnt")
+	if err != nil {
+		return nil, errors.New("无法读取网站监听端口，请确认 iproute/ss 可用后重试；防火墙未启用")
+	}
+	listening := make(map[int]bool)
+	for _, line := range strings.Split(string(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		host, port, splitErr := net.SplitHostPort(fields[3])
+		if splitErr != nil {
+			continue
+		}
+		ip := net.ParseIP(host)
+		if ip != nil && ip.IsLoopback() {
+			continue
+		}
+		number, parseErr := strconv.Atoi(port)
+		if parseErr == nil {
+			listening[number] = true
+		}
+	}
+	selected := make(map[int]bool)
+	for _, site := range sites {
+		port := site.ListenPort
+		if port == 0 {
+			port = 80
+		}
+		if port > 0 && port <= 65535 && listening[port] {
+			selected[port] = true
+		}
+	}
+	if listening[443] {
+		selected[443] = true
+	}
+	result := make([]int, 0, len(selected))
+	for port := range selected {
+		result = append(result, port)
+	}
+	sort.Ints(result)
+	return result, nil
+}
+
+func (s *Service) ensureEntryRules(ctx context.Context, state backendState) ([]*models.IptablesRule, []commandOperation, error) {
+	ports, err := s.ProtectedWebsitePorts(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ports = append(ports, s.panelPort)
+	var created []*models.IptablesRule
+	var operations []commandOperation
+	for _, port := range ports {
+		rule, applied, err := s.ensureProtectedPort(ctx, state, port)
+		if err != nil {
+			s.rollbackOperations(ctx, operations)
+			for _, record := range created {
+				_ = s.db.Delete(&models.IptablesRule{}, record.ID).Error
+			}
+			_ = s.persist(ctx, offlinePersistBackend(state))
+			return nil, nil, err
+		}
+		if rule != nil {
+			created = append(created, rule)
+		}
+		operations = append(operations, applied...)
+	}
+	return created, operations, nil
 }

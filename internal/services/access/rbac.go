@@ -1130,6 +1130,7 @@ var builtinActionLabels = map[string]builtinActionLabel{
 	"firewall.port_forward":              {Name: "修改端口转发", NameEn: "Change port forwarding"},
 	"firewall.rule_change":               {Name: "修改防火墙规则", NameEn: "Change firewall rules"},
 	"firewall.toggle":                    {Name: "启用或停用防火墙", NameEn: "Enable or disable firewall"},
+	"process.terminate":                  {Name: "结束进程或进程树", NameEn: "Terminate process or process tree"},
 	"panel.network":                      {Name: "修改面板网络配置", NameEn: "Change panel network settings"},
 	"artifact.cleanup":                   {Name: "清理 Panel 生成文件", NameEn: "Clean Panel generated files"},
 	"artifact.inventory.read":            {Name: "查看 Panel 生成文件占用", NameEn: "View Panel generated file usage"},

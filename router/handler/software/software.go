@@ -1,17 +1,24 @@
 package software
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"path"
 	"strings"
+	"sync"
+	"time"
 
 	"oneinstack/app"
 	"oneinstack/core"
 	"oneinstack/internal/i18n"
 	"oneinstack/internal/models"
+	accessservice "oneinstack/internal/services/access"
+	containerservice "oneinstack/internal/services/container"
 	softwareService "oneinstack/internal/services/software"
 	"oneinstack/router/input"
 	"oneinstack/router/middleware"
+	"oneinstack/router/output"
 
 	"github.com/gin-gonic/gin"
 )
@@ -213,11 +220,15 @@ func handleInstallationParameterError(c *gin.Context, err error) bool {
 // InstallationDependencyAppError shares dependency errors across preview,
 // confirmed execution, and direct online/offline installation endpoints.
 func InstallationDependencyAppError(err error, locale string) (*core.AppError, bool) {
-	var phpErr *softwareService.PHPSecurityUpdateError
-	if errors.As(err, &phpErr) {
-		message := phpErr.UserMessage(locale)
+	var securityErr interface {
+		error
+		ErrorCode() string
+		UserMessage(string) string
+	}
+	if errors.As(err, &securityErr) && strings.HasSuffix(securityErr.ErrorCode(), "_SECURITY_UPDATE_REQUIRED") {
+		message := securityErr.UserMessage(locale)
 		appErr := core.NewErrorWithDetail(core.ErrResourceStateInvalid, message, message)
-		appErr.StableCode = phpErr.ErrorCode()
+		appErr.StableCode = securityErr.ErrorCode()
 		appErr.Field = "version"
 		return appErr, true
 	}
@@ -264,6 +275,9 @@ func GetSoftware(c *gin.Context) {
 		appErr := core.WrapError(err, core.ErrInternalError, "查询软件列表失败")
 		core.HandleError(c, appErr)
 		return
+	}
+	if access, ok := middleware.UserAccess(c); ok && access.HasPermission(accessservice.PermissionContainerRead) {
+		attachContainerInstances(c.Request.Context(), data.Data)
 	}
 	locale := middleware.RequestLocale(c)
 	for index := range data.Data {
@@ -409,4 +423,68 @@ func RemoveSoftware(c *gin.Context) {
 		"statusUrl":   "/v1/soft/tasks/" + task.ID,
 		"streamUrl":   "/v1/soft/tasks/" + task.ID + "/events",
 	}))
+}
+
+// Containers are separate installations. Their presence is shown without
+// marking a host component installed or authorizing control of that container.
+var containerInstanceCache struct {
+	sync.Mutex
+	expires time.Time
+	loading bool
+	counts  map[string]int
+}
+
+func attachContainerInstances(ctx context.Context, items []output.Software) {
+	counts := runningContainerCounts(ctx)
+	for index := range items {
+		key := items[index].Component
+		if key == "" {
+			key = items[index].Key
+		}
+		if key == "webserver" {
+			key = "nginx"
+		}
+		items[index].ContainerInstanceCount = counts[strings.ToLower(key)]
+	}
+}
+
+func runningContainerCounts(ctx context.Context) map[string]int {
+	containerInstanceCache.Lock()
+	if time.Now().Before(containerInstanceCache.expires) || containerInstanceCache.loading {
+		counts := containerInstanceCache.counts
+		containerInstanceCache.Unlock()
+		return counts
+	}
+	containerInstanceCache.loading = true
+	containerInstanceCache.Unlock()
+	var counts map[string]int
+	defer func() {
+		containerInstanceCache.Lock()
+		containerInstanceCache.counts = counts
+		containerInstanceCache.expires = time.Now().Add(10 * time.Second)
+		containerInstanceCache.loading = false
+		containerInstanceCache.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	containers, err := containerservice.New().ListContainers(ctx)
+	if err != nil {
+		return nil
+	}
+	counts = map[string]int{}
+	for _, item := range containers {
+		state, _ := item["State"].(string)
+		status, _ := item["Status"].(string)
+		if state != "running" && !strings.HasPrefix(status, "Up ") {
+			continue
+		}
+		image, _ := item["Image"].(string)
+		repository := strings.SplitN(image, "@", 2)[0]
+		name := path.Base(repository)
+		name = strings.SplitN(name, ":", 2)[0]
+		if name != "" && name != "." {
+			counts[strings.ToLower(name)]++
+		}
+	}
+	return counts
 }

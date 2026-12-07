@@ -418,6 +418,8 @@ func formatWebServerConfigPreflightDetail(detail string) string {
 		return "配置内容超过允许大小限制"
 	case strings.Contains(lower, "configuration contains a nul byte"):
 		return "配置内容包含不允许的 NUL 字节"
+	case strings.Contains(detail, "配置文件包含 UTF-8 BOM"):
+		return "配置文件包含 UTF-8 BOM，请以 UTF-8（无 BOM）编码保存后重试"
 	case strings.Contains(lower, "include path is empty"):
 		return "include 指令未提供文件路径"
 	case strings.Contains(lower, "dynamic web server configuration include"):

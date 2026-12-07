@@ -22,14 +22,17 @@ type CapacityPolicy struct {
 }
 
 type CapacityStatus struct {
-	UsedBytes          int64 `json:"usedBytes"`
-	QuotaBytes         int64 `json:"quotaBytes"`
-	DiskTotalBytes     int64 `json:"diskTotalBytes"`
-	DiskAvailableBytes int64 `json:"diskAvailableBytes"`
-	MinFreeBytes       int64 `json:"minFreeBytes"`
-	ReservedBytes      int64 `json:"reservedBytes"`
-	WritableBytes      int64 `json:"writableBytes"`
-	EntryCount         int64 `json:"entryCount"`
+	UsedBytes               int64   `json:"usedBytes"`
+	QuotaBytes              int64   `json:"quotaBytes"`
+	DiskTotalBytes          int64   `json:"diskTotalBytes"`
+	DiskUsedBytes           int64   `json:"diskUsedBytes"`
+	FilesystemReservedBytes int64   `json:"filesystemReservedBytes"`
+	DiskUsedPercent         float64 `json:"diskUsedPercent"`
+	DiskAvailableBytes      int64   `json:"diskAvailableBytes"`
+	MinFreeBytes            int64   `json:"minFreeBytes"`
+	ReservedBytes           int64   `json:"reservedBytes"`
+	WritableBytes           int64   `json:"writableBytes"`
+	EntryCount              int64   `json:"entryCount"`
 }
 
 type CapacityReservation struct {
@@ -118,13 +121,16 @@ func (m *Manager) capacityLocked(policy CapacityPolicy, reserved int64) (Capacit
 		}
 	}
 	status := CapacityStatus{
-		UsedBytes:          used,
-		QuotaBytes:         policy.QuotaBytes,
-		DiskTotalBytes:     clampUint64(usage.Total),
-		DiskAvailableBytes: clampUint64(usage.Free),
-		MinFreeBytes:       policy.MinFreeBytes,
-		ReservedBytes:      reserved,
-		EntryCount:         entries,
+		UsedBytes:               used,
+		QuotaBytes:              policy.QuotaBytes,
+		DiskTotalBytes:          clampUint64(usage.Total),
+		DiskUsedBytes:           clampUint64(usage.Used),
+		FilesystemReservedBytes: remaining(remaining(clampUint64(usage.Total), clampUint64(usage.Used)), clampUint64(usage.Free)),
+		DiskUsedPercent:         usage.UsedPercent,
+		DiskAvailableBytes:      clampUint64(usage.Free),
+		MinFreeBytes:            policy.MinFreeBytes,
+		ReservedBytes:           reserved,
+		EntryCount:              entries,
 	}
 	status.WritableBytes = writableBytes(status, policy)
 	return status, nil

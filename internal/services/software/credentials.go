@@ -123,7 +123,17 @@ func RestoreInstalledParameters(params *input.InstallParams, explicit map[string
 	if params == nil || strings.TrimSpace(params.Key) == "" {
 		return nil
 	}
-	row, err := installedSoftwareRow(params.Key, params.Key)
+	var row models.Software
+	var err error
+	if params.Key == "php" {
+		values := params.Parameters
+		if values == nil {
+			values = map[string]string{}
+		}
+		row, err = InstalledRuntime(app.DB(), params.Key, params.Version, values)
+	} else {
+		row, err = installedSoftwareRow(params.Key, params.Key)
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
 	}

@@ -20,14 +20,40 @@ import (
 // applied by a website operation. It deliberately contains only managed
 // configuration content; callers decide whether to expose the diff.
 type WebsiteRuntimePreview struct {
-	Website        models.Website
-	BeforePath     string
-	AfterPath      string
-	AccessLogPath  string
-	BeforeContent  string
-	AfterContent   string
-	CurrentVersion string
-	Reload         bool
+	Website          models.Website
+	BeforePath       string
+	AfterPath        string
+	AccessLogPath    string
+	BeforeContent    string
+	AfterContent     string
+	CurrentVersion   string
+	Reload           bool
+	LayoutRepairPath string
+}
+
+func (service *Service) withManagedLayoutPreview(runtime WebsiteRuntimePreview) (WebsiteRuntimePreview, error) {
+	if !runtime.Reload || strings.TrimSpace(runtime.AfterContent) == "" || runtime.Website.Origin == legacyoneinstack.Origin {
+		return runtime, nil
+	}
+	p, err := service.publisherForSite(&runtime.Website)
+	if err != nil {
+		return WebsiteRuntimePreview{}, err
+	}
+	if !p.managesNginxLayout() || p.MainConfigPath == "" {
+		return runtime, nil
+	}
+	snapshot, err := snapshotConfig(filepath.Base(p.MainConfigPath), p.MainConfigPath)
+	if err != nil || !snapshot.exists {
+		return runtime, err
+	}
+	updated, err := reorderManagedNginxInclude(string(snapshot.data), filepath.ToSlash(filepath.Clean(p.ConfigDir))+"/*.conf")
+	if err != nil {
+		return WebsiteRuntimePreview{}, err
+	}
+	if updated != string(snapshot.data) {
+		runtime.LayoutRepairPath = p.MainConfigPath
+	}
+	return runtime, nil
 }
 
 // PreviewCreate renders the normalized website create candidate without
@@ -56,10 +82,39 @@ func (service *Service) PreviewCreate(param *models.Website) (WebsiteRuntimePrev
 	if err := service.validateRuntimeCandidate(&prepared.model, path, prepared.config); err != nil {
 		return WebsiteRuntimePreview{}, err
 	}
-	return WebsiteRuntimePreview{
+	version, err := service.CreateRevision(prepared.model.Engine)
+	if err != nil {
+		return WebsiteRuntimePreview{}, err
+	}
+	return service.withManagedLayoutPreview(WebsiteRuntimePreview{
 		Website: prepared.model, AfterPath: path, AccessLogPath: websiteAccessLogPath(service.LogRoot, prepared.model),
-		AfterContent: prepared.config, Reload: true,
-	}, nil
+		AfterContent: prepared.config, Reload: true, CurrentVersion: version,
+	})
+}
+
+// CreateRevision binds a create preview to the selected engine and its main
+// configuration, including any default-route layout repair shown for review.
+func (service *Service) CreateRevision(engine string) (string, error) {
+	p, err := service.publisherForSite(&models.Website{Engine: engine})
+	if err != nil {
+		return "", err
+	}
+	var content []byte
+	if p.MainConfigPath != "" {
+		content, err = readBoundedFile(p.MainConfigPath, maxWebServerConfigBytes)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	value, err := json.Marshal(struct {
+		Engine, ConfigDir, MainConfigPath string
+		Content                           []byte
+	}{p.Engine, p.ConfigDir, p.MainConfigPath, content})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(value)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 // RuntimeRevision hashes the database state and the current managed vhost.
@@ -84,12 +139,26 @@ func (service *Service) RuntimeRevision(id int64) (string, error) {
 			return "", readErr
 		}
 	}
+	var mainConfig []byte
+	if site.Origin != legacyoneinstack.Origin {
+		p, publisherErr := service.publisherForSite(site)
+		if publisherErr != nil {
+			return "", publisherErr
+		}
+		if p.managesNginxLayout() && p.MainConfigPath != "" {
+			mainConfig, err = readBoundedFile(p.MainConfigPath, maxWebServerConfigBytes)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+		}
+	}
 	value, err := json.Marshal(struct {
-		Site     models.Website
-		Settings WebsiteSettings
-		Record   *models.WebsiteSetting
-		Config   string
-	}{Site: *site, Settings: settings, Record: record, Config: config})
+		Site       models.Website
+		Settings   WebsiteSettings
+		Record     *models.WebsiteSetting
+		Config     string
+		MainConfig []byte
+	}{Site: *site, Settings: settings, Record: record, Config: config, MainConfig: mainConfig})
 	if err != nil {
 		return "", err
 	}
@@ -139,6 +208,9 @@ func (service *Service) PreviewWebsiteUpdate(param *models.Website) (WebsiteRunt
 		}
 	}
 	param.Engine = ownerEngine
+	if param.ListenPort == 0 {
+		param.ListenPort = existing.ListenPort
+	}
 	_, settings, err := service.loadSettings(existing.ID)
 	if err != nil {
 		return WebsiteRuntimePreview{}, err
@@ -216,11 +288,11 @@ func (service *Service) PreviewWebsiteUpdate(param *models.Website) (WebsiteRunt
 	if err != nil {
 		return WebsiteRuntimePreview{}, err
 	}
-	return WebsiteRuntimePreview{
+	return service.withManagedLayoutPreview(WebsiteRuntimePreview{
 		Website: existing, BeforePath: oldPath, AfterPath: newPath,
 		AccessLogPath: websiteAccessLogPath(service.LogRoot, prepared.model),
 		BeforeContent: before, AfterContent: after, CurrentVersion: version, Reload: existing.Enabled,
-	}, nil
+	})
 }
 
 // PreviewSettingsUpdate renders structured settings, including rewrite rules,
@@ -283,11 +355,11 @@ func (service *Service) PreviewSettingsUpdate(id int64, settings WebsiteSettings
 	if err != nil {
 		return WebsiteRuntimePreview{}, err
 	}
-	return WebsiteRuntimePreview{
+	return service.withManagedLayoutPreview(WebsiteRuntimePreview{
 		Website: *site, BeforePath: path, AfterPath: path,
 		AccessLogPath: websiteAccessLogPath(service.LogRoot, *site),
 		BeforeContent: before, AfterContent: after, CurrentVersion: version, Reload: site.Enabled,
-	}, nil
+	})
 }
 
 // PreviewManagedConfig validates a site-level raw configuration candidate
@@ -401,7 +473,7 @@ func (service *Service) PreviewToggle(id int64, enabled bool) (WebsiteRuntimePre
 	if err != nil {
 		return WebsiteRuntimePreview{}, err
 	}
-	return WebsiteRuntimePreview{
+	return service.withManagedLayoutPreview(WebsiteRuntimePreview{
 		Website: *site, BeforePath: path, AfterPath: path,
 		AccessLogPath: func() string {
 			if enabled {
@@ -410,7 +482,7 @@ func (service *Service) PreviewToggle(id int64, enabled bool) (WebsiteRuntimePre
 			return ""
 		}(),
 		BeforeContent: before, AfterContent: after, CurrentVersion: version, Reload: site.Enabled != enabled,
-	}, nil
+	})
 }
 
 func (service *Service) validateRuntimeCandidate(site *models.Website, path, content string) error {

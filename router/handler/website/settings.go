@@ -7,14 +7,25 @@ import (
 	"strconv"
 	"strings"
 
+	"oneinstack/app"
 	"oneinstack/core"
 	"oneinstack/internal/services/configsnapshot"
+	softwareService "oneinstack/internal/services/software"
 	websiteService "oneinstack/internal/services/website"
 	configsnapshotHandler "oneinstack/router/handler/configsnapshot"
 	"oneinstack/router/middleware"
 
 	"github.com/gin-gonic/gin"
 )
+
+func ListPHPRuntimes(c *gin.Context) {
+	items, err := softwareService.ListPHPRuntimes(c.Request.Context(), app.DB())
+	if err != nil {
+		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取 PHP 运行时失败"))
+		return
+	}
+	core.HandleSuccess(c, items)
+}
 
 func GetWebsiteSettings(c *gin.Context) {
 	id, ok := websiteIDParam(c)

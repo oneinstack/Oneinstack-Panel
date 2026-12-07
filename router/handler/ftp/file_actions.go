@@ -29,7 +29,7 @@ type transferInput struct {
 func CopyFileOrDir(c *gin.Context) {
 	var input transferInput
 	if err := c.ShouldBindJSON(&input); err != nil {
-		handleBadRequest(c, err, "复制文件或目录参数格式不正确")
+		handleBadRequest(c, err, "复制需要 sourcePath 和 targetPath，例如 sourcePath=/tmp/a.txt、targetPath=/tmp/b.txt；overwrite 可选")
 		return
 	}
 	targetDir, targetName := splitTargetPath(input.TargetPath)
@@ -129,7 +129,7 @@ func copyFailureMessage(defaultPhase string, input transferInput, err error) str
 func MoveFileOrDir(c *gin.Context) {
 	var input transferInput
 	if err := c.ShouldBindJSON(&input); err != nil {
-		handleBadRequest(c, err, "移动文件或目录参数格式不正确")
+		handleBadRequest(c, err, "移动需要 sourcePath 和 targetPath，例如 sourcePath=/tmp/a.txt、targetPath=/tmp/b.txt；overwrite 可选")
 		return
 	}
 	targetDir, targetName := splitTargetPath(input.TargetPath)

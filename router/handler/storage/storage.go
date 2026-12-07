@@ -62,6 +62,25 @@ func ADDStorage(c *gin.Context) {
 	core.HandleSuccess(c, "成功")
 }
 
+func RebuildLocalConnection(c *gin.Context) {
+	var request struct {
+		Type                  string `json:"type" binding:"required,oneof=mysql redis"`
+		ReadLocalClientConfig bool   `json:"readLocalClientConfig"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "请选择 MySQL 或 Redis", "type"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), storageOperationTimeout)
+	defer cancel()
+	connection, err := storage.RebuildLocalConnection(ctx, request.Type, request.ReadLocalClientConfig)
+	if err != nil {
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrResourceStateInvalid, "重建本机数据库连接失败", err.Error()))
+		return
+	}
+	core.HandleSuccess(c, connection)
+}
+
 func ADDLib(c *gin.Context) {
 	var req input.LibParam
 	if err := c.ShouldBindJSON(&req); err != nil {

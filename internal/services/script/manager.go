@@ -1341,6 +1341,23 @@ func validateParameters(scriptInfo *ScriptInfo) error {
 	if scriptInfo.Params == nil {
 		scriptInfo.Params = make(map[string]string)
 	}
+	if scriptInfo.Name == "php" {
+		if scriptInfo.Params["ONEINSTACK_PHP_RUNTIME_ERROR"] != "" {
+			return errors.New(scriptInfo.Params["ONEINSTACK_PHP_RUNTIME_ERROR"])
+		}
+		if scriptInfo.Params["ONEINSTACK_PHP_PARALLEL_REQUIRED"] == "true" {
+			declared := false
+			for _, spec := range scriptInfo.ParameterSpecs {
+				if spec.Name == "parallel-runtime" && parameterEnvironmentName(spec) == "PARALLEL_RUNTIME" && spec.Type == "boolean" {
+					declared = true
+					break
+				}
+			}
+			if !declared || scriptInfo.Params["PARALLEL_RUNTIME"] != "true" {
+				return errors.New("PHP_PARALLEL_RUNTIME_UNSUPPORTED: this component package cannot maintain a parallel PHP runtime; use a compatible package")
+			}
+		}
+	}
 	for _, spec := range scriptInfo.ParameterSpecs {
 		switch strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(spec.Name)) {
 		case "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "SHELLOPTS", "IFS", "CDPATH":
@@ -1492,15 +1509,36 @@ func (sm *ScriptManager) updateSoftwareInstallInfoWithRuntimeParameters(
 			if err != nil {
 				return fmt.Errorf("find software state row: %w", err)
 			}
-			if err := tx.Model(&models.Software{}).
-				Where("`key` = ? AND id <> ?", params.Key, stateRow.Id).
-				Updates(map[string]interface{}{
-					"installed":                    false,
-					"install_version":              "",
-					"installed_package_version":    "",
-					"credential_params_ciphertext": "",
-					"is_update":                    false,
-				}).Error; err != nil {
+			clearQuery := tx.Model(&models.Software{}).Where("`key` = ? AND id <> ?", params.Key, stateRow.Id)
+			if params.Key == "php" {
+				var installedRows []models.Software
+				if err := tx.Where("`key` = ? AND installed = ?", "php", true).Find(&installedRows).Error; err != nil {
+					return err
+				}
+				ids := []int{}
+				slot := componentstate.PHPRuntimeSlot(version, params.Parameters)
+				for _, row := range installedRows {
+					values, err := componentstate.ParsePHPRuntimeParameters(row.RuntimeParamsJSON)
+					if err != nil {
+						return err
+					}
+					rowVersion := strings.TrimSpace(row.InstallVersion)
+					if rowVersion == "" {
+						rowVersion = row.Version
+					}
+					if componentstate.PHPRuntimeSlot(rowVersion, values) == slot {
+						ids = append(ids, row.Id)
+					}
+				}
+				clearQuery = clearQuery.Where("id IN ?", ids)
+			}
+			if err := clearQuery.Updates(map[string]interface{}{
+				"installed":                    false,
+				"install_version":              "",
+				"installed_package_version":    "",
+				"credential_params_ciphertext": "",
+				"is_update":                    false,
+			}).Error; err != nil {
 				return err
 			}
 			result := tx.Model(&models.Software{}).
@@ -1524,18 +1562,20 @@ func (sm *ScriptManager) updateSoftwareInstallInfoWithRuntimeParameters(
 			return nil
 		})
 	}
-	return app.DB().Model(&models.Software{}).
-		Where("`key` = ? AND installed = ?", params.Key, true).
-		Updates(map[string]interface{}{
-			"installed":                    false,
-			"install_version":              "",
-			"installed_package_version":    "",
-			"http_port":                    "",
-			"runtime_params":               "",
-			"credential_params_ciphertext": "",
-			"is_update":                    false,
-			"status":                       models.Soft_Status_Default,
-		}).Error
+	removeQuery := app.DB().Model(&models.Software{}).Where("`key` = ? AND installed = ?", params.Key, true)
+	if params.Key == "php" {
+		removeQuery = removeQuery.Where("install_version = ? OR version = ?", params.Version, params.Version)
+	}
+	return removeQuery.Updates(map[string]interface{}{
+		"installed":                    false,
+		"install_version":              "",
+		"installed_package_version":    "",
+		"http_port":                    "",
+		"runtime_params":               "",
+		"credential_params_ciphertext": "",
+		"is_update":                    false,
+		"status":                       models.Soft_Status_Default,
+	}).Error
 }
 
 func installCredentialCiphertext(info *ScriptInfo) (string, error) {
@@ -1772,6 +1812,19 @@ func findSoftwareStateRow(db *gorm.DB, params *input.InstallParams) (models.Soft
 	}
 
 	var stateRow models.Software
+	if params.Key == "php" && strings.TrimSpace(params.Version) != "" {
+		// Catalog refreshes may add an exact-release row after an older version
+		// line row recorded this installed release. Maintain the installed row
+		// rather than writing task/uninstall state into the new catalog row.
+		err := db.Where("`key` = ? AND installed = ? AND (install_version = ? OR (install_version = '' AND version = ?))",
+			"php", true, params.Version, params.Version).Order("install_time DESC, id DESC").First(&stateRow).Error
+		if err == nil {
+			return stateRow, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return models.Software{}, err
+		}
+	}
 	result := db.
 		Where("`key` = ? AND version = ?", params.Key, params.Version).
 		First(&stateRow)

@@ -1,6 +1,7 @@
 package system
 
 import (
+	"encoding/json"
 	"errors"
 	"log"
 	"oneinstack/core"
@@ -113,8 +114,10 @@ func UpdateNavigationSettings(c *gin.Context) {
 
 func UpdateUser(c *gin.Context) {
 	var request input.UpdateUserRequest
-	if err := c.ShouldBindJSON(&request); err != nil {
-		appErr := core.WrapError(err, core.ErrBadRequest, "用户资料格式不正确")
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		appErr := core.NewErrorWithDetail(core.ErrBadRequest, "此接口仅允许修改当前登录账号的 username", "修改密码请使用密码重置接口；不接受 id、userId、password 或 newPassword")
 		core.HandleError(c, appErr)
 		return
 	}
@@ -133,7 +136,7 @@ func UpdateUser(c *gin.Context) {
 		core.HandleError(c, appErr)
 		return
 	}
-	core.HandleSuccess(c, nil)
+	core.HandleSuccess(c, gin.H{"userId": userID, "scope": "self"})
 }
 
 func ResetPassword(c *gin.Context) {
@@ -147,6 +150,40 @@ func ResetPassword(c *gin.Context) {
 	if err := c.ShouldBindJSON(&request); err != nil {
 		appErr := core.WrapError(err, core.ErrBadRequest, "密码修改参数格式不正确")
 		core.HandleError(c, appErr)
+		return
+	}
+	targetID := userID
+	if request.ID != nil {
+		targetID = *request.ID
+	}
+	if request.UserID != nil {
+		if request.ID != nil && *request.ID != *request.UserID {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "id 与 userId 必须指向同一用户", "id"))
+			return
+		}
+		targetID = *request.UserID
+	}
+	if targetID <= 0 {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "id 必须是正整数", "id"))
+		return
+	}
+	if targetID != userID {
+		access, ok := middleware.UserAccess(c)
+		if !ok || !access.IsSuperAdmin {
+			core.HandleError(c, core.NewError(core.ErrForbidden, "只有超级管理员可以重置其他用户的密码"))
+			return
+		}
+		username, err := system.ResetOtherUserPassword(userID, targetID, request.CurrentPassword, request.Password)
+		if err != nil {
+			appErr := core.WrapError(err, core.ErrBadRequest, "重置密码失败")
+			if errors.Is(err, system.ErrCurrentPasswordInvalid) {
+				appErr = core.NewError(core.ErrReauthenticationFailed, "当前密码错误")
+			}
+			core.HandleError(c, appErr)
+			return
+		}
+		auditservice.RecordAuthEvent(c, "auth.password_reset", username, targetID, 200, "success", "", "")
+		core.HandleSuccess(c, gin.H{"targetUserId": targetID, "username": username, "authenticated": true, "reauthenticationRequired": false, "mustChangePassword": true})
 		return
 	}
 	if err := system.ResetPassword(userID, request.CurrentPassword, request.Password); err != nil {

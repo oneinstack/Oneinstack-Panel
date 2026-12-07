@@ -175,10 +175,16 @@ func runWebServerValidationCommand(
 		return errors.New("web server command runner is not configured")
 	}
 	output, err := runner.Run(ctx, command, args...)
+	// Nginx accepts duplicate server names with exit code zero and ignores one
+	// block. Publishing in that state can report a certificate that is not served.
+	lowerOutput := strings.ToLower(string(output))
+	if strings.Contains(lowerOutput, "conflicting server name") {
+		return newWebServerConfigValidationError(ctx, engine, displayPath, output,
+			errors.New("检测到重复 server_name/listen；请在配置编辑器合并同域名同端口的 server 块后重试，原配置将回退"))
+	}
 	if err == nil {
 		return nil
 	}
-	lowerOutput := strings.ToLower(string(output))
 	// Some wrappers return a non-zero status after printing the native success
 	// markers. Keep the existing compatibility behavior for validation.
 	if strings.Contains(lowerOutput, "syntax is ok") ||

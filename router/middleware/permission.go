@@ -673,6 +673,7 @@ func isSensitiveOperation(method, path string) bool {
 			"/v1/soft/install/offline",
 			"/v1/soft/remove",
 			"/v1/storage/addconn",
+			"/v1/storage/local/rebuild",
 			"/v1/storage/updateconn",
 			"/v1/storage/delconn",
 			"/v1/storage/addlib",

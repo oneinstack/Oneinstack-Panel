@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"oneinstack/app"
 	"oneinstack/core"
+	"oneinstack/internal/models"
 	accessservice "oneinstack/internal/services/access"
 	"oneinstack/internal/services/filemanager"
 	"oneinstack/router/middleware"
@@ -219,6 +220,11 @@ func CreateFileOrDir(c *gin.Context) {
 		}
 	}
 
+	newPaths, parentOwner, err := websiteCreationOwner(manager, input.Path)
+	if err != nil {
+		handleFileError(c, err, "检查站点父目录属主失败")
+		return
+	}
 	switch input.Type {
 	case "file":
 		err = manager.CreateFile(input.Path, 0644)
@@ -230,6 +236,12 @@ func CreateFileOrDir(c *gin.Context) {
 	if err != nil {
 		handleFileError(c, err, createFailureMessage(input.Type, err))
 		return
+	}
+	for index := len(newPaths) - 1; index >= 0; index-- {
+		if err := manager.InheritCreatedOwner(newPaths[index], parentOwner); err != nil {
+			handleFileError(c, err, "文件已创建，但继承站点属主失败，请检查目录权限")
+			return
+		}
 	}
 	if err := verifyCreatedPath(manager, relative, input.Type); err != nil {
 		handleFileError(c, err, createFailureMessage(input.Type, err))
@@ -299,11 +311,11 @@ func UploadFile(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, settings.uploadMaxBytes+(2<<20))
 	fileHeader, err := c.FormFile("file")
 	if err != nil {
-		handleBadRequest(c, err, "读取上传文件失败")
+		handleBadRequest(c, err, fmt.Sprintf("读取上传文件失败；单次上传上限 %d MB，大文件请使用分片上传", settings.uploadMaxBytes>>20))
 		return
 	}
 	if fileHeader.Size < 0 || fileHeader.Size > settings.uploadMaxBytes {
-		handleFileError(c, fmt.Errorf("%w: upload exceeds %d bytes", filemanager.ErrInvalidPath, settings.uploadMaxBytes), "上传文件过大")
+		handleFileError(c, fmt.Errorf("%w: upload exceeds %d bytes", filemanager.ErrInvalidPath, settings.uploadMaxBytes), fmt.Sprintf("上传文件超过上限 %d MB", settings.uploadMaxBytes>>20))
 		return
 	}
 	if err := filemanager.ValidateName(fileHeader.Filename); err != nil {
@@ -342,7 +354,11 @@ func UploadFile(c *gin.Context) {
 
 	destination, err := manager.OpenFileRelative(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
-		handleFileError(c, err, "创建目标文件失败")
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "上传目标父目录不存在或不是目录，请先创建目录或重新选择上传位置", "path"))
+		} else {
+			handleFileError(c, err, "创建目标文件失败")
+		}
 		return
 	}
 
@@ -359,7 +375,7 @@ func UploadFile(c *gin.Context) {
 		return
 	}
 	if written > settings.uploadMaxBytes {
-		handleFileError(c, fmt.Errorf("%w: upload exceeds %d bytes", filemanager.ErrInvalidPath, settings.uploadMaxBytes), "上传文件过大")
+		handleFileError(c, fmt.Errorf("%w: upload exceeds %d bytes", filemanager.ErrInvalidPath, settings.uploadMaxBytes), fmt.Sprintf("上传文件超过上限 %d MB", settings.uploadMaxBytes>>20))
 		return
 	}
 	if err := destination.Sync(); err != nil {
@@ -420,19 +436,52 @@ func DownloadFile(c *gin.Context) {
 
 func DeleteFileOrDir(c *gin.Context) {
 	var input struct {
-		Path string `json:"path" binding:"required"`
+		Path         string   `json:"path"`
+		Paths        []string `json:"paths"`
+		ConfirmPaths []string `json:"confirmPaths"`
+		Permanent    bool     `json:"permanent"`
+		ConfirmPath  string   `json:"confirmPath"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		handleBadRequest(c, err, "删除文件或目录参数格式不正确")
 		return
 	}
-	startFileOperation(c, "file.trash", input.Path)
+	if len(input.Paths) > 0 {
+		if input.Path != "" {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "path 与 paths 不能同时提供", "paths"))
+			return
+		}
+		deleteFileBatch(c, input.Paths, input.Permanent, input.ConfirmPaths)
+		return
+	}
+	if strings.TrimSpace(input.Path) == "" {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "请提供 path，或 paths 字符串数组（最多 100 项）", "path"))
+		return
+	}
+	operation := "file.trash"
+	if input.Permanent {
+		if input.ConfirmPath != input.Path {
+			core.HandleError(c, core.NewFieldError(core.ErrInvalidParameter, "彻底删除需要确认同一文件路径", "confirmPath"))
+			return
+		}
+		operation = "file.delete"
+	}
+	startFileOperation(c, operation, input.Path)
 
 	manager, ok := managerForRequest(c)
 	if !ok {
 		return
 	}
 	defer manager.Close()
+	if input.Permanent {
+		if err := manager.RemoveAll(input.Path); err != nil {
+			handleFileError(c, err, "彻底删除文件或目录失败")
+			return
+		}
+		core.HandleSuccess(c, gin.H{"path": input.Path, "permanent": true})
+		finishFileOperation(c, "success", "永久删除")
+		return
+	}
 
 	deletedBy := ""
 	if value, exists := c.Get("username"); exists {
@@ -459,7 +508,8 @@ func ListTrash(c *gin.Context) {
 		handleFileError(c, err, "读取回收站失败")
 		return
 	}
-	core.HandleSuccess(c, gin.H{"items": entries, "total": len(entries)})
+	bytes, complete := manager.TrashUsage(c.Request.Context(), entries)
+	core.HandleSuccess(c, gin.H{"items": entries, "total": len(entries), "bytes": bytes, "bytesComplete": complete})
 }
 
 func RestoreTrash(c *gin.Context) {
@@ -479,7 +529,13 @@ func RestoreTrash(c *gin.Context) {
 
 	entry, err := manager.RestoreTrash(input.ID)
 	if err != nil {
-		handleFileError(c, err, "从回收站恢复文件或目录失败")
+		if errors.Is(err, filemanager.ErrInvalidName) {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "回收站记录 ID 格式无效，请从回收站列表复制完整 UUID", "id"))
+		} else if errors.Is(err, fs.ErrNotExist) {
+			core.HandleError(c, core.NewError(core.ErrNotFound, "回收站记录不存在或已被清理，请刷新列表"))
+		} else {
+			handleFileError(c, err, "从回收站恢复文件或目录失败")
+		}
 		return
 	}
 	startFileOperation(c, "file.restore", entry.OriginalPath)
@@ -792,7 +848,11 @@ func SaveFile(c *gin.Context) {
 
 	info, currentData, _, err := readEditableFile(manager, input.Path, settings.editMaxBytes)
 	if err != nil {
-		handleFileError(c, err, editableFileErrorMessage(err, "读取文件信息失败"))
+		if errors.Is(err, fs.ErrNotExist) {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "保存目标文件或父目录不存在，请先创建文件或目录", "path"))
+		} else {
+			handleFileError(c, err, editableFileErrorMessage(err, "读取文件信息失败"))
+		}
 		return
 	}
 	if strings.TrimSpace(input.Revision) != "" {
@@ -928,6 +988,8 @@ func Capacity(c *gin.Context) {
 		"rootPath":             manager.RootPath(),
 		"capacity":             status,
 		"uploadMaxBytes":       settings.uploadMaxBytes,
+		"chunkUploadMaxBytes":  chunkUploadLimit(),
+		"uploadChunkBytes":     filemanager.UploadChunkBytes,
 		"editMaxBytes":         settings.editMaxBytes,
 		"trashRetentionDays":   app.ONE_CONFIG.System.TrashRetentionDays,
 		"trashCleanupSchedule": app.ONE_CONFIG.System.TrashCleanupSchedule,
@@ -1200,4 +1262,47 @@ func getGroupName(gid uint32) string {
 		return "unknown"
 	}
 	return group.Name
+}
+
+// Determine the new objects before creation, so existing site directories are
+// never recursively chowned. Paths outside a registered site keep normal rules.
+func websiteCreationOwner(manager *filemanager.Manager, target string) ([]string, string, error) {
+	if app.DB() == nil || !app.DB().Migrator().HasTable(&models.Website{}) {
+		return nil, "", nil
+	}
+	relative, err := manager.Relative(target)
+	if err != nil {
+		return nil, "", err
+	}
+	absolute := filepath.Join(manager.RootPath(), filepath.FromSlash(relative))
+	var sites []models.Website
+	if err := app.DB().Select("root_dir").Find(&sites).Error; err != nil {
+		return nil, "", err
+	}
+	inSite := false
+	for _, site := range sites {
+		root := filepath.Clean(site.RootDir)
+		if filepath.IsAbs(root) && root != "/" && strings.HasPrefix(absolute, root+string(filepath.Separator)) {
+			inSite = true
+			break
+		}
+	}
+	if !inSite {
+		return nil, "", nil
+	}
+	var paths []string
+	for current := relative; current != "."; current = pathpkg.Dir(current) {
+		info, err := manager.LstatRelative(current)
+		if err == nil {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return nil, "", filemanager.ErrInvalidPath
+			}
+			return paths, manager.VirtualPath(current), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, "", err
+		}
+		paths = append(paths, manager.VirtualPath(current))
+	}
+	return paths, "/", nil
 }

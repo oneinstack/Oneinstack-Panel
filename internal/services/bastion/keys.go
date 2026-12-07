@@ -109,6 +109,7 @@ func hasPrivateKey(server *models.BastionServer) bool {
 func markKeyConfigured(server *models.BastionServer) {
 	if server != nil {
 		server.KeyConfigured = hasPrivateKey(server)
+		server.PasswordConfigured = server.PasswordEnc != ""
 	}
 }
 

@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
 	CertificateStatusActive   = "active"
@@ -190,4 +193,14 @@ func ActiveCertificateTaskStatuses() []string {
 		CertificateTaskStatusRunning,
 		CertificateTaskStatusCanceling,
 	}
+}
+
+// MarshalJSON keeps the legacy task id while distinguishing the created resource.
+func (task CertificateTask) MarshalJSON() ([]byte, error) {
+	type taskAlias CertificateTask
+	return json.Marshal(struct {
+		taskAlias
+		TaskID     string `json:"taskId"`
+		ResourceID string `json:"resourceId,omitempty"`
+	}{taskAlias: taskAlias(task), TaskID: task.ID, ResourceID: task.CertificateID})
 }

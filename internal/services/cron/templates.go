@@ -1,15 +1,19 @@
 package cron
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"oneinstack/internal/models"
+	softwareservice "oneinstack/internal/services/software"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"oneinstack/app"
 )
@@ -44,8 +48,10 @@ type templateSpec struct {
 
 var safeNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
+var phpUnitPattern = regexp.MustCompile(`^(?:php-fpm(?:-[0-9]+\.[0-9]+)?|php[0-9]+\.[0-9]+-fpm)(?:\.service)?$`)
+
 var supportedServices = []string{
-	"nginx", "mysql", "mysqld", "redis", "redis-server",
+	"nginx", "oneinstack-nginx", "mysql", "mysqld", "redis", "redis-server", "php-fpm",
 	"php8.1-fpm", "php8.2-fpm", "php8.3-fpm",
 }
 
@@ -118,7 +124,38 @@ var templateRegistry = map[string]templateSpec{
 		validate: validateServiceParameters,
 		command: func(parameters map[string]string) (string, []string, error) {
 			executable, err := resolveExecutable("/bin/systemctl", "/usr/bin/systemctl")
-			return executable, []string{"is-active", "--", parameters["service"]}, err
+			if err != nil {
+				return "", nil, err
+			}
+			name := parameters["service"]
+			// An explicit PHP unit pins one runtime. Never resolve it via the latest
+			// catalog row, which might belong to a different parallel PHP slot.
+			if phpUnitPattern.MatchString(name) {
+				return executable, []string{"is-active", "--", name}, nil
+			}
+			component := name
+			switch name {
+			case "oneinstack-nginx":
+				component = "nginx"
+			case "mysqld":
+				component = "mysql"
+			case "redis-server":
+				component = "redis"
+			case "php-fpm":
+				component = "php"
+			}
+			if definition, resolveErr := softwareservice.ResolveServiceComponent(app.DB(), component); resolveErr == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				probe, found, probeErr := softwareservice.InspectHostService(ctx, definition)
+				if probeErr != nil {
+					return "", nil, probeErr
+				}
+				if found && probe.ServiceName != "" {
+					name = probe.ServiceName
+				}
+			}
+			return executable, []string{"is-active", "--", name}, nil
 		},
 	},
 	"website-directory-size": {
@@ -168,6 +205,36 @@ func Templates() []TemplateDefinition {
 	for _, id := range ids {
 		definition := templateRegistry[id].definition
 		definition.Parameters = append([]TemplateParameter(nil), definition.Parameters...)
+		if id == "service-status" {
+			options := append([]string(nil), supportedServices...)
+			// Offer installed PHP units, including parallel slots and native distro
+			// units, without maintaining another software-version list.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			executable, err := resolveExecutable("/bin/systemctl", "/usr/bin/systemctl")
+			var output []byte
+			if err == nil {
+				output, err = exec.CommandContext(ctx, executable, "list-unit-files", "--type=service", "--no-legend", "--no-pager").Output()
+			}
+			cancel()
+			if err == nil {
+				seen := map[string]bool{}
+				for _, option := range options {
+					seen[option] = true
+				}
+				for _, line := range strings.Split(string(output), "\n") {
+					fields := strings.Fields(line)
+					if len(fields) == 0 {
+						continue
+					}
+					name := strings.TrimSuffix(fields[0], ".service")
+					if phpUnitPattern.MatchString(name) && !seen[name] {
+						options = append(options, name)
+						seen[name] = true
+					}
+				}
+			}
+			definition.Parameters[0].Options = options
+		}
 		result = append(result, definition)
 	}
 	return result
@@ -215,6 +282,9 @@ func validateServiceParameters(parameters map[string]string) (map[string]string,
 		return nil, err
 	}
 	service := strings.ToLower(strings.TrimSpace(parameters["service"]))
+	if phpUnitPattern.MatchString(service) {
+		return map[string]string{"service": service}, nil
+	}
 	for _, allowed := range supportedServices {
 		if service == allowed {
 			return map[string]string{"service": service}, nil

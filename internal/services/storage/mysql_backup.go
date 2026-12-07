@@ -89,6 +89,7 @@ func (o *MySQLDatabaseOperator) Backup(
 		ctx,
 		dumpBinary,
 		"--defaults-extra-file="+credentialPath,
+		"--protocol=TCP", "--host="+connection.Addr, "--port="+connection.Port, "--user="+connection.Root,
 		"--single-transaction",
 		"--quick",
 		"--routines",
@@ -151,6 +152,10 @@ func (o *MySQLDatabaseOperator) Restore(
 	if err != nil {
 		return err
 	}
+	return restoreMySQLArchive(ctx, library, connection, source, log, report)
+}
+
+func restoreMySQLArchive(ctx context.Context, library *models.Library, connection *models.Storage, source string, log io.Writer, report databasetask.ProgressReporter) error {
 	mysql, err := mysqlBinary("mysql")
 	if err != nil {
 		return err
@@ -178,6 +183,7 @@ func (o *MySQLDatabaseOperator) Restore(
 		mysql,
 		"--defaults-extra-file="+credentialPath,
 		"--binary-mode=1",
+		"--protocol=TCP", "--host="+connection.Addr, "--port="+connection.Port, "--user="+connection.Root,
 		"--database="+library.Name,
 	)
 	command.Stdin = gzipReader

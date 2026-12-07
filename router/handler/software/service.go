@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"oneinstack/internal/i18n"
 	"oneinstack/internal/models"
 	auditservice "oneinstack/internal/services/audit"
+	fail2banservice "oneinstack/internal/services/fail2ban"
 	securityservice "oneinstack/internal/services/security"
 	softwareService "oneinstack/internal/services/software"
 	"oneinstack/internal/services/softwaretask"
@@ -28,27 +30,32 @@ import (
 )
 
 type componentServiceStatus struct {
+	ManagedInstalled      bool   `json:"managedInstalled"`
+	BinaryPath            string `json:"binaryPath,omitempty"`
+	RuntimeOwnership      string `json:"runtimeOwnership,omitempty"`
+	ManagedRecordMismatch bool   `json:"managedRecordMismatch,omitempty"`
 	softwareService.ComponentServiceDefinition
-	Installed        bool      `json:"installed"`
-	RecordedVersion  string    `json:"recordedVersion,omitempty"`
-	RuntimeVersion   string    `json:"runtimeVersion,omitempty"`
-	VersionState     string    `json:"versionState"`
-	State            string    `json:"state"`
-	LoadState        string    `json:"loadState,omitempty"`
-	ActiveState      string    `json:"activeState,omitempty"`
-	SubState         string    `json:"subState,omitempty"`
-	UnitFileState    string    `json:"unitFileState,omitempty"`
-	CanReload        bool      `json:"canReload"`
-	CanConfigure     bool      `json:"canConfigure"`
-	AvailableActions []string  `json:"availableActions"`
-	PackageSource    string    `json:"packageSource,omitempty"`
-	Busy             bool      `json:"busy"`
-	ActiveTaskID     string    `json:"activeTaskId,omitempty"`
-	ActiveOwner      string    `json:"activeOwner,omitempty"`
-	SwitchAvailable  bool      `json:"switchAvailable"`
-	ProbeErrorCode   string    `json:"probeErrorCode,omitempty"`
-	ProbeError       string    `json:"probeError,omitempty"`
-	CheckedAt        time.Time `json:"checkedAt"`
+	Installed         bool      `json:"installed"`
+	RecordedVersion   string    `json:"recordedVersion,omitempty"`
+	RuntimeVersion    string    `json:"runtimeVersion,omitempty"`
+	VersionState      string    `json:"versionState"`
+	State             string    `json:"state"`
+	LoadState         string    `json:"loadState,omitempty"`
+	ActiveState       string    `json:"activeState,omitempty"`
+	SubState          string    `json:"subState,omitempty"`
+	UnitFileState     string    `json:"unitFileState,omitempty"`
+	CanReload         bool      `json:"canReload"`
+	CanConfigure      bool      `json:"canConfigure"`
+	AvailableActions  []string  `json:"availableActions"`
+	PackageSource     string    `json:"packageSource,omitempty"`
+	Busy              bool      `json:"busy"`
+	ActiveTaskID      string    `json:"activeTaskId,omitempty"`
+	ActiveOwner       string    `json:"activeOwner,omitempty"`
+	SwitchAvailable   bool      `json:"switchAvailable"`
+	ProbeErrorCode    string    `json:"probeErrorCode,omitempty"`
+	ProbeError        string    `json:"probeError,omitempty"`
+	CheckedAt         time.Time `json:"checkedAt"`
+	ProtectionWarning string    `json:"protectionWarning,omitempty"`
 }
 
 func ListComponentServices(c *gin.Context) {
@@ -62,7 +69,19 @@ func ListComponentServices(c *gin.Context) {
 		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取组件服务状态失败"))
 		return
 	}
+	for index := range statuses {
+		statuses[index].ProtectionWarning = i18n.LocalizeText(middleware.RequestLocale(c), statuses[index].ProtectionWarning)
+	}
 	core.HandleSuccess(c, statuses)
+}
+
+func ListPHPRuntimes(c *gin.Context) {
+	items, err := softwareService.ListPHPRuntimes(c.Request.Context(), app.DB())
+	if err != nil {
+		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取 PHP 运行时失败"))
+		return
+	}
+	core.HandleSuccess(c, items)
 }
 
 func GetComponentService(c *gin.Context) {
@@ -76,10 +95,15 @@ func GetComponentService(c *gin.Context) {
 		core.HandleError(c, core.NewError(core.ErrInternalError, "数据库服务不可用"))
 		return
 	}
+	phpVersion := ""
+	if definition.Component == "php" {
+		phpVersion = strings.TrimSpace(c.Query("version"))
+	}
 	statuses, err := componentServiceStatusesFor(
 		c.Request.Context(),
 		database,
 		[]softwareService.ComponentServiceDefinition{definition},
+		phpVersion,
 	)
 	if err != nil {
 		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取组件服务状态失败"))
@@ -88,6 +112,7 @@ func GetComponentService(c *gin.Context) {
 	for _, status := range statuses {
 		if status.Component == definition.Component ||
 			(definition.Component == "nginx" && status.SoftwareKey == definition.SoftwareKey) {
+			status.ProtectionWarning = i18n.LocalizeText(middleware.RequestLocale(c), status.ProtectionWarning)
 			core.HandleSuccess(c, status)
 			return
 		}
@@ -126,7 +151,7 @@ func RunComponentServiceAction(c *gin.Context) {
 		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "软件任务服务不可用"))
 		return
 	}
-	task, err := manager.SubmitServiceActionWithConfirmation(definition.Component, request.Action, request.Switch, request.Confirmation, userID)
+	task, err := manager.SubmitServiceActionWithConfirmation(definition.Component, request.Action, request.Switch, request.Confirmation, userID, request.Version)
 	if err != nil {
 		message := err.Error()
 		if strings.HasPrefix(message, "RUNTIME_GROUP_BUSY:") {
@@ -432,14 +457,7 @@ func ApplyComponentServiceConfiguration(c *gin.Context) {
 			userID,
 		)
 	} else {
-		task, err = manager.SubmitConfiguration(
-			definition.Component,
-			preview.Revision,
-			current.Values,
-			preview.Values,
-			"",
-			userID,
-		)
+		task, err = manager.SubmitConfigurationWithConfirmation(definition.Component, preview.Revision, current.Values, preview.Values, "", request.Confirmation, userID, version)
 	}
 	if err != nil {
 		if handleFirewalldTaskCreationError(c, err) {
@@ -479,7 +497,7 @@ func handleFirewalldTaskCreationError(c *gin.Context, err error) bool {
 
 func ListComponentServiceConfigurationHistory(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	definition, _, ok := installedConfigurationTarget(c)
+	definition, version, ok := installedConfigurationTarget(c)
 	if !ok {
 		return
 	}
@@ -498,6 +516,7 @@ func ListComponentServiceConfigurationHistory(c *gin.Context) {
 		definition.Component,
 		page,
 		pageSize,
+		version,
 	)
 	if err != nil {
 		log.Printf(
@@ -601,13 +620,15 @@ func RestoreComponentServiceConfiguration(c *gin.Context) {
 		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "软件任务服务不可用"))
 		return
 	}
-	task, err := manager.SubmitConfiguration(
+	task, err := manager.SubmitConfigurationWithConfirmation(
 		history.Component,
 		preview.Revision,
 		current.Values,
 		preview.Values,
 		history.ID,
+		"",
 		userID,
+		current.SoftwareVersion,
 	)
 	if err != nil {
 		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "创建配置恢复任务失败"))
@@ -658,8 +679,9 @@ func configurationRestorePreview(
 			softwareService.ConfigurationPreview{},
 			false
 	}
-	if history.Status != models.SoftwareConfigurationStatusSucceeded {
-		core.HandleError(c, core.NewError(core.ErrBadRequest, "只能恢复发布成功的配置历史"))
+	if history.Status != models.SoftwareConfigurationStatusSucceeded ||
+		softwareService.ValidateConfigurationHistoryRuntime(app.DB(), history, version) != nil {
+		core.HandleError(c, core.NewError(core.ErrBadRequest, "只能恢复当前实例发布成功的配置历史"))
 		return softwareService.ConfigurationHistoryEntry{},
 			softwareService.ComponentConfiguration{},
 			softwareService.ConfigurationPreview{},
@@ -716,6 +738,13 @@ func installedConfigurationTarget(
 		}
 		return softwareService.ComponentServiceDefinition{}, "", false
 	}
+	if definition.Component == "php" && c.Query("version") != "" {
+		installed, err = softwareService.InstalledRuntime(database, "php", c.Query("version"), nil)
+		if err != nil {
+			core.HandleError(c, core.NewError(core.ErrBadRequest, "组件安装版本缺失"))
+			return definition, "", false
+		}
+	}
 	version := strings.TrimSpace(installed.InstallVersion)
 	if version == "" {
 		version = strings.TrimSpace(installed.Version)
@@ -746,6 +775,7 @@ func componentServiceStatusesFor(
 	ctx context.Context,
 	database *gorm.DB,
 	definitions []softwareService.ComponentServiceDefinition,
+	phpVersions ...string,
 ) ([]componentServiceStatus, error) {
 	var installedRows []models.Software
 	if err := database.
@@ -753,6 +783,19 @@ func componentServiceStatusesFor(
 		Order("install_time DESC").
 		Find(&installedRows).Error; err != nil {
 		return nil, err
+	}
+	if len(phpVersions) > 0 && phpVersions[0] != "" {
+		selected, err := softwareService.InstalledRuntime(database, "php", phpVersions[0], nil)
+		if err != nil {
+			return nil, err
+		}
+		filtered := make([]models.Software, 0, len(installedRows))
+		for _, row := range installedRows {
+			if row.Key != "php" || row.Id == selected.Id {
+				filtered = append(filtered, row)
+			}
+		}
+		installedRows = filtered
 	}
 	installedByKey := make(map[string]models.Software, len(installedRows))
 	for _, row := range installedRows {
@@ -801,17 +844,42 @@ func componentServiceStatusesFor(
 			status.ActiveTaskID = active.ID
 		}
 		if !exists {
-			result[index] = status
+			probes.Add(1)
+			go func(index int, status componentServiceStatus) {
+				defer probes.Done()
+				probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				defer cancel()
+				probe, found, err := softwareService.InspectHostService(probeCtx, status.ComponentServiceDefinition)
+				if err != nil {
+					status.State = "unknown"
+					status.ProbeErrorCode, status.ProbeError = softwareService.ClassifyServiceProbeError(err)
+				} else if found {
+					status.Installed = true
+					status.ServiceName = probe.ServiceName
+					status.BinaryPath = probe.BinaryPath
+					status.LoadState, status.ActiveState = probe.LoadState, probe.ActiveState
+					status.SubState, status.UnitFileState = probe.SubState, probe.UnitFileState
+					status.State = serviceState(probe.ActiveState)
+					status.BinaryPath = probe.BinaryPath
+					status.RuntimeVersion = probe.RuntimeVersion
+					status.PackageSource = "external"
+					status.RuntimeOwnership = "external"
+					status.AvailableActions = []string{}
+					status.CanReload, status.CanConfigure, status.SwitchAvailable = false, false, false
+				}
+				result[index] = status
+			}(index, status)
 			continue
 		}
 		status.Installed = true
+		status.ManagedInstalled = true
 		status.CanConfigure = softwareService.SupportsManagedConfiguration(runtimeDefinition.Component)
 		if installed.Origin == models.SoftwareOriginOneinstackScript {
 			status.CanConfigure = false
 			status.SwitchAvailable = false
 		}
 		status.RecordedVersion = strings.TrimSpace(installed.InstallVersion)
-		if status.RecordedVersion == "" {
+		if status.RecordedVersion == "" && !installed.CatalogManaged {
 			status.RecordedVersion = strings.TrimSpace(installed.Version)
 		}
 		status.State = "unknown"
@@ -828,6 +896,88 @@ func componentServiceStatusesFor(
 				definition.Component,
 				status.RecordedVersion,
 			)
+			if definition.Component == "redis" {
+				actual, found, actualErr := softwareService.InspectHostService(probeCtx, definition)
+				if actualErr == nil && found {
+					probe.ServiceName = actual.ServiceName
+					probe.LoadState, probe.ActiveState = actual.LoadState, actual.ActiveState
+					probe.SubState, probe.UnitFileState = actual.SubState, actual.UnitFileState
+					probe.RuntimeVersion = actual.RuntimeVersion
+					if probeErr != nil {
+						probe.AvailableActions = []string{}
+						probeErr = nil
+					}
+				}
+			}
+			if probeErr == nil && (definition.Component == "nginx" || definition.Component == "openresty" || definition.Component == "tengine") {
+				actualDefinition := definition
+				if probe.ServiceName != "" {
+					actualDefinition.ServiceName = probe.ServiceName
+				}
+				actual, found, err := softwareService.InspectHostService(probeCtx, actualDefinition)
+				switch {
+				case err != nil:
+					probeErr = err
+				case !found:
+					probeErr = errors.New("受管 Web 服务 unit 不存在，不能仅依据数据库记录认定已安装")
+				default:
+					probe.BinaryPath, probe.RuntimeVersion = actual.BinaryPath, actual.RuntimeVersion
+					probe.ServiceName = actual.ServiceName
+					probe.LoadState, probe.ActiveState = actual.LoadState, actual.ActiveState
+					probe.SubState, probe.UnitFileState = actual.SubState, actual.UnitFileState
+				}
+			}
+			if probeErr != nil && (definition.Component == "nginx" || definition.Component == "openresty" || definition.Component == "tengine") {
+				status.ManagedInstalled = false
+				status.ManagedRecordMismatch = true
+				status.Installed = false
+				status.State = "unknown"
+				status.AvailableActions = []string{}
+				status.CanConfigure = false
+				status.CanReload = false
+				status.ProbeErrorCode, status.ProbeError = softwareService.ClassifyServiceProbeError(probeErr)
+				runtimes, runtimeErr := softwareService.WebRuntimeProcesses(probeCtx)
+				host, found, hostErr := softwareService.InspectHostService(probeCtx, definition)
+				if hostErr == nil && found && host.BinaryPath != "" {
+					if info, err := os.Stat(host.BinaryPath); err == nil && info.Mode().IsRegular() {
+						status.Installed = true
+						status.ServiceName = host.ServiceName
+						status.BinaryPath = host.BinaryPath
+						status.State = serviceState(host.ActiveState)
+						status.LoadState = host.LoadState
+						status.ActiveState = host.ActiveState
+						status.SubState = host.SubState
+						status.UnitFileState = host.UnitFileState
+					}
+				}
+				for _, runtime := range runtimes {
+					if runtime.Component == definition.Component {
+						status.Installed = true
+						status.State = "running"
+						status.RuntimeVersion = runtime.Version
+						status.BinaryPath = runtime.BinaryPath
+						status.RuntimeOwnership = "external"
+						if !found || hostErr != nil || host.BinaryPath != runtime.BinaryPath {
+							status.ServiceName = ""
+							native := definition
+							native.ServiceName = definition.Component
+							if candidate, available, err := softwareService.InspectHostService(probeCtx, native); err == nil && available && candidate.BinaryPath == runtime.BinaryPath {
+								status.ServiceName = candidate.ServiceName
+								status.LoadState = candidate.LoadState
+								status.ActiveState = candidate.ActiveState
+							}
+						}
+						status.PackageSource = "external"
+					}
+				}
+				if runtimeErr != nil {
+					status.ProtectionWarning = runtimeErr.Error()
+				} else {
+					status.ProtectionWarning = "受管记录与实际路径或 unit 不一致；已禁用受管服务动作，请先核实并修复或显式接管"
+				}
+				result[index] = status
+				return
+			}
 			if probeErr != nil {
 				status.ProbeErrorCode, status.ProbeError = softwareService.ClassifyServiceProbeError(probeErr)
 				running, runningErr := softwareService.ComponentProcessRunning(probeCtx, definition.Component)
@@ -842,8 +992,9 @@ func componentServiceStatusesFor(
 				return
 			}
 			status.RuntimeVersion = probe.RuntimeVersion
+			status.ServiceName = probe.ServiceName
 			switch {
-			case status.RuntimeVersion == "":
+			case status.RuntimeVersion == "" || status.RecordedVersion == "":
 				status.VersionState = "unavailable"
 			case status.RecordedVersion != "" && status.RuntimeVersion == status.RecordedVersion:
 				status.VersionState = "matched"
@@ -879,6 +1030,19 @@ func componentServiceStatusesFor(
 		}(index, runtimeDefinition, status)
 	}
 	probes.Wait()
+	for index := range result {
+		if result[index].Component != "fail2ban" || !result[index].Installed || result[index].State != "running" {
+			continue
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		count, err := fail2banservice.ProtectionJailCount(probeCtx)
+		cancel()
+		if err != nil {
+			result[index].ProtectionWarning = "无法读取 Fail2ban 防护规则状态，请检查任务日志和 fail2ban-client status"
+		} else if count == 0 {
+			result[index].ProtectionWarning = "Fail2ban 服务已运行，但尚未启用防护规则；请创建并启用 SSH 或其他防护策略，当前尚未提供自动防护"
+		}
+	}
 	for _, status := range result {
 		if status.RuntimeGroup == "" || status.ActiveState != "active" {
 			continue

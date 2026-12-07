@@ -50,6 +50,7 @@ const (
 	PermissionMonitoringWrite           = "monitoring.write"
 	PermissionSystemRead                = "system.settings.read"
 	PermissionSystemWrite               = "system.settings.write"
+	PermissionProcessTerminate          = "system.process.terminate"
 	PermissionConfigSnapshotRead        = "config.snapshot.read"
 	PermissionConfigSnapshotWrite       = "config.snapshot.write"
 	PermissionTerminalAccess            = "terminal.access"
@@ -190,6 +191,7 @@ func builtinPermissions() []models.Permission {
 		{Code: PermissionMonitoringWrite, Name: "监控修改", Module: "monitoring"},
 		{Code: PermissionSystemRead, Name: "系统访问配置读取", Module: "system"},
 		{Code: PermissionSystemWrite, Name: "系统访问配置修改", Module: "system"},
+		{Code: PermissionProcessTerminate, Name: "结束进程与进程树", Module: "system"},
 		{Code: PermissionConfigSnapshotRead, Name: "配置快照查看", Module: "configuration"},
 		{Code: PermissionConfigSnapshotWrite, Name: "配置快照恢复与删除", Module: "configuration"},
 		{Code: PermissionTerminalAccess, Name: "Web 终端访问", Module: "terminal"},
@@ -1003,11 +1005,21 @@ func (service *Service) ResetUserPassword(userID int64, password string) error {
 	if err != nil {
 		return err
 	}
-	return service.db.Model(&models.User{}).Where("id = ?", userID).Updates(map[string]any{
-		"password":               hashed,
-		"must_change_password":   true,
-		"password_change_reason": models.PasswordChangeReasonAdminReset,
-	}).Error
+	return service.db.Transaction(func(tx *gorm.DB) error {
+		var target models.User
+		if err := tx.First(&target, userID).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.User{}).Where("id = ?", userID).Updates(map[string]any{
+			"password": hashed, "must_change_password": true,
+			"password_change_reason": models.PasswordChangeReasonAdminReset,
+			"security_version":       target.EffectiveSecurityVersion() + 1,
+		}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.UserSession{}).Where("user_id = ? AND revoked_at IS NULL", userID).
+			Updates(map[string]any{"revoked_at": time.Now().UTC(), "revocation_reason": "admin_password_reset"}).Error
+	})
 }
 
 func normalizePage(page, pageSize int) (int, int) {

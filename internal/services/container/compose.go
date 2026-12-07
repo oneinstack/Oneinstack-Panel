@@ -137,6 +137,7 @@ type ComposeLogOptions struct {
 type ComposeError struct {
 	Kind    error
 	Message string
+	Detail  string
 }
 
 const composeRedactedSecretMarker = "[已隐藏]"
@@ -147,7 +148,12 @@ var (
 	composeSecretFlagPattern   = regexp.MustCompile(`(?i)(--?(?:password|passwd|pwd|passphrase|secret|token|cookie|authorization|api[-_]?keys?|access[-_]?keys?|private[-_]?keys?|client[-_]?secrets?|credentials?|auth[-_]?tokens?|session[-_]?tokens?|requirepass)(?:=|[[:space:]]+))("[^"\r\n]*"|'[^'\r\n]*'|[^[:space:],;}\]]+)`)
 )
 
-func (e *ComposeError) Error() string { return e.Message }
+func (e *ComposeError) Error() string {
+	if e.Detail != "" {
+		return e.Message + ": " + e.Detail
+	}
+	return e.Message
+}
 func (e *ComposeError) Unwrap() error { return e.Kind }
 
 func composeError(kind error, message string) error {
@@ -566,7 +572,13 @@ func validateComposeContent(content, workingDir string) (ComposeConfigSummary, e
 		return ComposeConfigSummary{}, composeError(ErrComposeConfigInvalid, "Compose YAML 不能为空、必须是 UTF-8，且不能超过 2 MiB")
 	}
 	var document map[string]any
-	if err := yaml.Unmarshal([]byte(content), &document); err != nil || document == nil {
+	if err := yaml.Unmarshal([]byte(content), &document); err != nil {
+		// yaml.TypeError quotes scalar values, which can contain credentials.
+		// Keep the line and type information without echoing those values.
+		detail := regexp.MustCompile("`[^`]*`").ReplaceAllString(err.Error(), "[已隐藏]")
+		return ComposeConfigSummary{}, &ComposeError{Kind: ErrComposeConfigInvalid, Message: "Compose YAML 格式无效，请检查缩进和字段结构", Detail: dockerDiagnosticSummary(detail)}
+	}
+	if document == nil {
 		return ComposeConfigSummary{}, composeError(ErrComposeConfigInvalid, "Compose YAML 格式无效，请检查缩进和字段结构")
 	}
 	servicesValue, exists := document["services"]
@@ -1378,7 +1390,7 @@ func (s *Service) validateComposeCandidate(ctx context.Context, target ComposePr
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, ErrComposeOperationTimeout) || errors.Is(err, ErrRuntimeUnavailable) || errors.Is(err, ErrComposeUnavailable) {
+		if errors.Is(err, ErrComposeConfigInvalid) || errors.Is(err, ErrComposeOperationTimeout) || errors.Is(err, ErrRuntimeUnavailable) || errors.Is(err, ErrComposeUnavailable) {
 			return err
 		}
 		return composeError(ErrComposeConfigInvalid, "Compose 配置未通过 Docker Compose 校验")
@@ -1447,6 +1459,16 @@ func (s *Service) composeRun(ctx context.Context, target ComposeProjectTarget, a
 	}
 	if errors.Is(err, ErrRuntimeUnavailable) {
 		return "", composeError(ErrRuntimeUnavailable, "Docker 守护进程不可用")
+	}
+	if len(actionArgs) > 0 && actionArgs[0] == "config" {
+		detail := err.Error()
+		for _, path := range target.ConfigFiles {
+			detail = strings.ReplaceAll(detail, path, "compose.yaml")
+		}
+		if redacted, ok := redactComposeEmbeddedSecret(detail); ok {
+			detail = redacted
+		}
+		return "", &ComposeError{Kind: ErrComposeConfigInvalid, Message: "Compose 配置未通过 Docker Compose 校验", Detail: dockerDiagnosticSummary(detail)}
 	}
 	if composePortConflict(err) {
 		return "", composeError(ErrComposePortConflict, "宿主机端口已被占用，请为 Compose 服务分配不同的宿主机端口后重试")

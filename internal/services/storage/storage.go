@@ -11,12 +11,15 @@ import (
 	"oneinstack/router/input"
 	"oneinstack/router/output"
 	"oneinstack/utils"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"gopkg.in/ini.v1"
 	"gorm.io/gorm"
 )
 
@@ -1060,6 +1063,89 @@ func storageConnectionOutput(item *models.Storage) output.StorageConnection {
 		Managed:            strings.Contains(item.Remark, "面板自动管理"),
 		CreateTime:         item.CreateTime, UpdateTime: item.UpdateTime,
 	}
+}
+
+// RebuildLocalConnection is an explicit metadata repair. Existing connections
+// and server credentials are never changed. Local client credentials may only
+// be read after the super-admin has explicitly opted into that source.
+func RebuildLocalConnection(ctx context.Context, storageType string, readLocalClientConfig bool) (output.StorageConnection, error) {
+	if storageType != "mysql" && storageType != "redis" {
+		return output.StorageConnection{}, errors.New("只支持重建本机 MySQL 或 Redis 连接")
+	}
+	unlock := lockStorageMutation(0)
+	defer unlock()
+	keys := models.DatabaseSoftwareKeys
+	if storageType == "redis" {
+		keys = []string{"redis"}
+	}
+	var installed models.Software
+	if err := app.DB().WithContext(ctx).Where("installed = ? AND (`key` IN ? OR component IN ?)", true, keys, keys).
+		Order("install_time DESC").First(&installed).Error; err != nil {
+		return output.StorageConnection{}, errors.New("未找到已接管或受管的本机数据库，请先安装或接管实例")
+	}
+	port := strings.TrimSpace(installed.HttpPort)
+	var parameters map[string]string
+	_ = json.Unmarshal([]byte(installed.RuntimeParamsJSON), &parameters)
+	if port == "" {
+		port = firstNonEmpty(parameters["port"], parameters[storageType+"-port"])
+	}
+	if port == "" {
+		port = map[string]string{"mysql": "3306", "redis": "6379"}[storageType]
+	}
+	var existing models.Storage
+	err := app.DB().WithContext(ctx).Where("type = ? AND port = ? AND addr IN ?", storageType, port, []string{"127.0.0.1", "localhost", "::1"}).First(&existing).Error
+	if err == nil {
+		return storageConnectionOutput(&existing), nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return output.StorageConnection{}, err
+	}
+	username := map[string]string{"mysql": "root", "redis": "default"}[storageType]
+	password := firstNonEmpty(installed.RootPwd, installedSoftwareCredential(installed.CredentialCiphertext, storageType+"-password"))
+	if storageType == "mysql" && password == "" && readLocalClientConfig {
+		user, pass, clientPort := localMySQLClientCredential()
+		if pass != "" {
+			username, password = user, pass
+			if installed.HttpPort == "" && parameters["port"] == "" && parameters["mysql-port"] == "" && clientPort != "" {
+				port = clientPort
+			}
+		}
+	}
+	request := &input.AddParam{Addr: "127.0.0.1", Port: port, Root: username, Password: password, Type: storageType, Remark: "本机 " + storageType + "（面板自动管理）"}
+	if err := AddContext(ctx, request); err != nil {
+		if errors.Is(err, ErrConnectionAlreadyExists) {
+			// A concurrent ordinary connection creation takes precedence.
+		} else if password == "" {
+			return output.StorageConnection{}, errors.New("未找到可验证的本机数据库凭据，请添加本机连接并填写现有密码；原数据库密码未修改")
+		} else {
+			return output.StorageConnection{}, errors.New("本机数据库连接验证失败，请检查服务、端口及现有凭据后重试；原数据库密码未修改")
+		}
+	}
+	if err := app.DB().WithContext(ctx).Where("type = ? AND port = ? AND addr = ?", storageType, port, "127.0.0.1").First(&existing).Error; err != nil {
+		return output.StorageConnection{}, err
+	}
+	return storageConnectionOutput(&existing), nil
+}
+
+func localMySQLClientCredential() (string, string, string) {
+	const path = "/root/.my.cnf"
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 || info.Mode().Perm()&0077 != 0 {
+		return "", "", ""
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid != 0 {
+		return "", "", ""
+	}
+	config, err := ini.Load(path)
+	if err != nil {
+		return "", "", ""
+	}
+	section := config.Section("client")
+	if section.Key("password").String() == "" {
+		return "", "", ""
+	}
+	return section.Key("user").MustString("root"), section.Key("password").String(), section.Key("port").String()
 }
 
 func ensureRecordedLocalMySQLConnection() (*models.Storage, error) {
