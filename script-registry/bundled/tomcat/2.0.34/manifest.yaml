@@ -1,0 +1,248 @@
+schemaVersion: 1
+component:
+    id: tomcat
+    name: Apache Tomcat
+    version: 2.0.34
+    softwareVersions:
+        - 9.0.124
+        - 10.1.62
+        - 11.0.29
+    channel: stable
+    description: Apache Tomcat 独立生命周期组件，固定安全版 Temurin JDK 17，支持在线和完全离线安装；历史数据链接布局需要先核验迁移，本包明确拒绝自动迁移并保留原服务与外部数据。
+compatibility:
+    panel: '>=1.2.62'
+    systems:
+        - id: debian
+          versions:
+            - "12"
+        - id: centos
+          versions:
+            - "7"
+    architectures:
+        - amd64
+dependencies:
+    packages:
+        apt:
+            - acl
+            - ca-certificates
+            - curl
+            - gzip
+            - iproute2
+            - policycoreutils
+            - procps
+            - tar
+            - util-linux
+            - xz-utils
+        dnf:
+            - acl
+            - ca-certificates
+            - curl
+            - gzip
+            - iproute
+            - policycoreutils
+            - procps-ng
+            - tar
+            - util-linux
+            - xz
+        yum:
+            - acl
+            - ca-certificates
+            - curl
+            - gzip
+            - iproute
+            - policycoreutils
+            - procps-ng
+            - tar
+            - util-linux
+            - xz
+        zypper:
+            - acl
+            - ca-certificates
+            - curl
+            - gzip
+            - iproute2
+            - policycoreutils
+            - procps
+            - tar
+            - util-linux
+            - xz
+runtimeGroup: runtime
+serviceName: tomcat
+actions:
+    precheck: scripts/precheck.sh
+    install: scripts/install.sh
+    configure: scripts/configure.sh
+    verify: scripts/verify.sh
+    upgrade: scripts/upgrade.sh
+    rollback: scripts/rollback.sh
+    uninstall: scripts/uninstall.sh
+    status: scripts/status.sh
+    start: scripts/start.sh
+    stop: scripts/stop.sh
+    restart: scripts/restart.sh
+    configGet: scripts/config.sh
+    configApply: scripts/config.sh
+parameters:
+    - name: SOFTWARE_VERSION
+      type: string
+      required: true
+      default: 11.0.29
+      description: Tomcat 精确版本，只能使用 Manifest 声明版本。
+    - name: TOMCAT_PORT
+      type: port
+      default: "8080"
+      description: 初始 HTTP 监听端口。
+    - name: TOMCAT_BIND_ADDRESS
+      type: string
+      default: 127.0.0.1
+      description: 初始 HTTP 绑定地址。
+    - name: TOMCAT_JVM_XMS_MB
+      type: integer
+      default: "256"
+      description: JVM 初始堆大小（MB）。
+    - name: TOMCAT_JVM_XMX_MB
+      type: integer
+      default: "512"
+      description: JVM 最大堆大小（MB）。
+    - name: TOMCAT_MAX_THREADS
+      type: integer
+      default: "200"
+      description: Connector 最大线程数。
+    - name: TOMCAT_ACCEPT_COUNT
+      type: integer
+      default: "100"
+      description: Connector 等待队列长度。
+    - name: TOMCAT_CONNECTION_TIMEOUT_MS
+      type: integer
+      default: "20000"
+      description: Connector 连接超时（毫秒）。
+    - name: TOMCAT_URI_ENCODING
+      type: string
+      default: UTF-8
+      description: Connector URI 编码。
+    - name: ONEINSTACK_INSTALL_MODE
+      type: string
+      default: center
+      description: Panel 后端注入的在线或完全离线安装模式。
+    - name: ONEINSTACK_OFFLINE_PACKAGE_PATH
+      type: path
+      description: Panel 后端注入的完全离线 Bundle 路径。
+    - name: ONEINSTACK_OFFLINE_BUNDLE_ID
+      type: string
+      description: Panel 后端注入的 Bundle ID。
+    - name: ONEINSTACK_OFFLINE_BUNDLE_DIGEST
+      type: string
+      description: Panel 后端注入的 Bundle 摘要。
+    - name: ONEINSTACK_COMPONENT_STATE
+      type: path
+      default: /var/lib/oneinstack/components
+      description: 组件状态根目录。
+configuration:
+    applyMode: restart
+    fields:
+        - key: httpPort
+          label: HTTP 监听端口
+          type: port
+          env: ONEINSTACK_CONFIG_HTTP_PORT
+          default: "8080"
+          min: 1
+          max: 65535
+        - key: bindAddress
+          label: 绑定地址
+          type: string
+          env: ONEINSTACK_CONFIG_BIND_ADDRESS
+          default: 127.0.0.1
+        - key: jvmXmsMB
+          label: JVM 初始堆
+          type: integer
+          env: ONEINSTACK_CONFIG_JVM_XMS_MB
+          default: "256"
+          unit: MB
+          min: 16
+          max: 1048576
+        - key: jvmXmxMB
+          label: JVM 最大堆
+          type: integer
+          env: ONEINSTACK_CONFIG_JVM_XMX_MB
+          default: "512"
+          unit: MB
+          min: 16
+          max: 1048576
+        - key: maxThreads
+          label: Connector 最大线程数
+          type: integer
+          env: ONEINSTACK_CONFIG_MAX_THREADS
+          default: "200"
+          min: 1
+          max: 65535
+        - key: acceptCount
+          label: Connector 等待队列
+          type: integer
+          env: ONEINSTACK_CONFIG_ACCEPT_COUNT
+          default: "100"
+          min: 0
+          max: 65535
+        - key: connectionTimeoutMs
+          label: 连接超时
+          type: integer
+          env: ONEINSTACK_CONFIG_CONNECTION_TIMEOUT_MS
+          default: "20000"
+          unit: ms
+          min: 100
+          max: 3600000
+        - key: uriEncoding
+          label: URI 编码
+          type: string
+          env: ONEINSTACK_CONFIG_URI_ENCODING
+          default: UTF-8
+        - key: accessLogEnabled
+          label: Access Log
+          type: boolean
+          env: ONEINSTACK_CONFIG_ACCESS_LOG_ENABLED
+          default: "false"
+sources:
+    releases:
+        - softwareVersion: 9.0.124
+          architecture: amd64
+          runtime: tomcat
+          url: https://archive.apache.org/dist/tomcat/tomcat-9/v9.0.124/bin/apache-tomcat-9.0.124.tar.gz
+          sha256: f217a5ba31336742d73eaf928ae020227e68da777103bf402a1951f3bd817f1a
+        - softwareVersion: 10.1.62
+          architecture: amd64
+          runtime: tomcat
+          url: https://archive.apache.org/dist/tomcat/tomcat-10/v10.1.62/bin/apache-tomcat-10.1.62.tar.gz
+          sha256: c5975715d22c909ebef0934669623c404414f66f35a4045cd00bb6f99e456ecf
+        - softwareVersion: 11.0.29
+          architecture: amd64
+          runtime: tomcat
+          url: https://archive.apache.org/dist/tomcat/tomcat-11/v11.0.29/bin/apache-tomcat-11.0.29.tar.gz
+          sha256: 227dd22bb67bcc49431ce4f53cce230ee65859bf501daada293c794a9c9e72f3
+        - softwareVersion: 9.0.124
+          architecture: amd64
+          runtime: jdk17
+          url: https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz
+          sha256: 0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4
+        - softwareVersion: 10.1.62
+          architecture: amd64
+          runtime: jdk17
+          url: https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz
+          sha256: 0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4
+        - softwareVersion: 11.0.29
+          architecture: amd64
+          runtime: jdk17
+          url: https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz
+          sha256: 0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4
+timeouts:
+    precheck: 300
+    install: 3600
+    configure: 900
+    verify: 300
+    upgrade: 3600
+    rollback: 900
+    uninstall: 900
+    status: 30
+    start: 300
+    stop: 180
+    restart: 300
+    configGet: 30
+    configApply: 600

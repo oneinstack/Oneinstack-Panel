@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "composition": "mongosh-2.14.3-node24.23.0-oneinstack.2",
+  "ownership": "Oneinstack security assembly; not an untouched official MongoDB archive",
+  "minimumABI": {
+    "glibc": "2.28",
+    "glibcxx": "3.4.25"
+  },
+  "artifacts": [
+    {
+      "architecture": "arm64",
+      "filename": "oneinstack-mongosh-2.14.3-node24.23.0-linux-arm64-r2.tar.gz",
+      "sha256": "f135fbc7e45f732380850f15af8599d1ef7126c27698b17ec4aea3888903e341",
+      "url": "https://github.com/oneinstack/Oneinstack-Panel/releases/download/mongosh-2.14.3-node24.23.0-oneinstack.2/oneinstack-mongosh-2.14.3-node24.23.0-linux-arm64-r2.tar.gz",
+      "buildQualification": "Two full original-source builds byte-identical on native arm64 Rocky8.10 container; clean system library loading, six canonical native modules, current signatures/audit0 and ABI ceilings passed; target component lifecycle pending",
+      "published": false
+    },
+    {
+      "architecture": "amd64",
+      "filename": "oneinstack-mongosh-2.14.3-node24.23.0-linux-amd64-r2.tar.gz",
+      "sha256": "dd81886dbf09956432bf0c0576cf701a95270005428f43cf7853e257ff5bb16d",
+      "url": "https://github.com/oneinstack/Oneinstack-Panel/releases/download/mongosh-2.14.3-node24.23.0-oneinstack.2/oneinstack-mongosh-2.14.3-node24.23.0-linux-amd64-r2.tar.gz",
+      "buildQualification": "Two full original-source builds byte-identical on native amd64 Rocky8.10 container; clean system library loading, six canonical native modules, current signatures/audit0 and ABI ceilings passed; target component lifecycle pending",
+      "published": false
+    }
+  ],
+  "amd64Status": "Security assembly2 with cross-spawn7.1.1, both native architectures built twice; final component lifecycle pending"
+}

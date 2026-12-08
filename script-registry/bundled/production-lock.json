@@ -16,24 +16,27 @@
     },
     {
       "component": "caddy",
-      "version": "1.0.22",
-      "sha256": "fc298d2a630d61dbed6dbdca1cc7e72ca5eb5fd55876f44d8ac7eec3e59a4c47"
+      "version": "1.0.38",
+      "sha256": "9c460472c928df0983624e37f8fc698ba9934740380034b1c981b2614e961ecf",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "clamav",
-      "version": "1.0.26",
-      "sha256": "7488caf12db1b209c4061e31d652aa5ac570c9d9665f331d2635503308f82897",
-      "sourceCommit": "7937314dc89737b6039f87d4e9e2e18dd5a93158"
+      "version": "1.0.46",
+      "sha256": "0548796a0b03ae886354f2c7e37f4ae1d080fe37efcae0db955355d53768daf2",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "docker",
-      "version": "1.0.14",
-      "sha256": "5542b4b3ffd0888cc926a7f1c502cdf14523255d86836a38bdd591117c46a098"
+      "version": "1.0.26",
+      "sha256": "5c97728271f8eeabe2d497058e21924df62392d1210b7621efe53b699a223e85",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "docker-compose",
-      "version": "1.0.5",
-      "sha256": "9955714a3fdf45c3db7eb9708dd4f8a6713a4056a2b1dd8351193dd44f529c68"
+      "version": "1.0.13",
+      "sha256": "3a397dafb15d299cf6d04980cf55e2b65b29adb2db2bd2e5efd2ab37327c7b86",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "fail2ban",
@@ -57,18 +60,21 @@
     },
     {
       "component": "mongodb",
-      "version": "1.0.17",
-      "sha256": "35d91a5b0ef3d9e7daac074805b20571b2ba3471eb530c3bbb71deb4d8bcdd79"
+      "version": "1.0.46",
+      "sha256": "963d7af6ee0fe27d50dfabb84f240811fe524413779b9f31c8393e28d4965018",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "mysql",
-      "version": "1.0.33",
-      "sha256": "e5bc898c21bfe18c3c5e4c001226def4ffc6887065e471d96c97d822ed476ea9"
+      "version": "1.0.53",
+      "sha256": "e892219c3f7b2272d4a7640a43005eafc7e0b11f53cc38e885c5a8af43683e1d",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "nginx",
-      "version": "1.0.22",
-      "sha256": "d31e6585bd0aca20c3c87f3a718d40eddfd2b25fbdf05450ba6f2015890b0946"
+      "version": "1.0.45",
+      "sha256": "f4e33223199dc4e5c89cfb174fb91e9dcc537479c41cb85d43745dbf824e4a3c",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "nodejs",
@@ -78,8 +84,9 @@
     },
     {
       "component": "openresty",
-      "version": "1.0.17",
-      "sha256": "fede12cbea37c181890a44a0776992bdc064f8ada4b9c04a0d9fc32cca408df7"
+      "version": "1.0.30",
+      "sha256": "2b393a15e189670ca2db5a972c13578eb3b98d5b6e022724a6f7addeecc7c7a6",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "opensearch",
@@ -105,13 +112,15 @@
     },
     {
       "component": "tengine",
-      "version": "1.0.15",
-      "sha256": "05cc8931d6a5f3e7ccb6a43d04212688ff9b99e3dc0138c84635f86fb8978e73"
+      "version": "1.0.29",
+      "sha256": "caa6b200066dcbec984d1fe4eb19d8093366b11cbcac4f655ab364c559c7fc1d",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "tomcat",
-      "version": "2.0.21",
-      "sha256": "6b9a0f451764f33999621bd80c7ab5f9b7a7a1416fb1d2eda503bf21fc0f5a69"
+      "version": "2.0.34",
+      "sha256": "6a04b73500461d9253b2a310aa8c9a779031a44629218e0486a12ef705a3768b",
+      "sourceCommit": "e52859a2b0d2f8ba9a7122fa2969e528acdb028d"
     },
     {
       "component": "webdav",

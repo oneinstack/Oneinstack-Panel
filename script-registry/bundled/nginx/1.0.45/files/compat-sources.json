@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "artifacts": [
+    {
+      "filename": "ngx_brotli-a71f9312.tar.gz",
+      "url": "https://codeload.github.com/google/ngx_brotli/tar.gz/a71f9312c2deb28875acc7bacfdd5695a111aa53",
+      "sha256": "1d21be34f3b7b6d05a8142945e59b3a47665edcdfe0f3ee3d3dbef121f90c08c"
+    },
+    {
+      "filename": "brotli-1.2.1.tar.gz",
+      "url": "https://codeload.github.com/google/brotli/tar.gz/v1.2.1",
+      "sha256": "98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f"
+    },
+    {
+      "filename": "openssl-3.5.10.tar.gz",
+      "url": "https://www.openssl.org/source/openssl-3.5.10.tar.gz",
+      "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+    }
+  ],
+  "verifiedPlatforms": [
+    {
+      "system": "debian",
+      "version": "12",
+      "architecture": "amd64"
+    }
+  ]
+}

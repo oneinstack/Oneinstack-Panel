@@ -1,0 +1,122 @@
+{
+  "schemaVersion": 1,
+  "composition": "mongosh-2.14.3-node24.23.0-oneinstack.2",
+  "sourceDateEpoch": 1796601600,
+  "ownershipNotice": "Oneinstack-maintained security assembly of official MongoDB CLI code and official Node runtime, with an independent dependency lock and checked tar8 consumer adaptation. This is not an untouched official MongoDB distribution.",
+  "cli": {
+    "version": "2.14.3",
+    "filename": "cli-repl-2.14.3.tgz",
+    "url": "https://registry.npmjs.org/@mongosh/cli-repl/-/cli-repl-2.14.3.tgz",
+    "integrity": "sha512-TvoPTw6xRtc5kYMgA+TJFB0ZK8mf9FeP5qn1rpl8vbGImK2irLS5qlNeGfjyEV7iSYGoru0dXMy0pyHJxBKETA==",
+    "registrySignature": {
+      "sig": "MEUCIQDdMiV0W8ACqCkrMAsTESDyhz0Y7RY7X0Pn58OSRKelDQIgCmWWo1ZuMHFGlP2ItXfbFXbAH6IrExg2t9Bwxr/4U3k=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+    },
+    "registryPublicKey": {
+      "expires": null,
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "keytype": "ecdsa-sha2-nistp256",
+      "scheme": "ecdsa-sha2-nistp256",
+      "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY6Ya7W++7aUPzvMTrezH6Ycx3c+HOKYCcNGybJZSCJq/fd7Qa8uuAKtdIkUQtQiEKERhAmE5lMMJhP8OkDOa2g=="
+    },
+    "signatureMessage": "@mongosh/cli-repl@2.14.3:sha512-TvoPTw6xRtc5kYMgA+TJFB0ZK8mf9FeP5qn1rpl8vbGImK2irLS5qlNeGfjyEV7iSYGoru0dXMy0pyHJxBKETA=="
+  },
+  "node": {
+    "version": "24.23.0",
+    "signerFingerprint": "5BE8A3F6C8A5C01D106C0AD820B1A390B168D356",
+    "publicKeySHA256": "5115095e2f8010c75da052ecb1cfb3af630e084f0f8daa93a863557b01b0f90a",
+    "archives": {
+      "arm64": {
+        "filename": "node-v24.23.0-linux-arm64.tar.xz",
+        "sha256": "2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b"
+      },
+      "amd64": {
+        "filename": "node-v24.23.0-linux-x64.tar.xz",
+        "sha256": "2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369"
+      }
+    }
+  },
+  "nodeDriver": {
+    "publicKeySHA256": "e8df032442bee307e6e1bac3994c7b41db00ebd1e9d654dc908c15cfd66ea3b7",
+    "publisherFingerprint": "9CABA99E47FA20E21F8409E5C6666E424A119C64",
+    "assets": [
+      {
+        "package": "kerberos",
+        "name": "kerberos-v7.1.0-napi-v9-linux-arm64.tar.gz",
+        "url": "https://github.com/mongodb-js/kerberos/releases/download/v7.1.0/kerberos-v7.1.0-napi-v9-linux-arm64.tar.gz",
+        "sha256": "730e04bc18efb06b587ccc55d2020da25918b4b46fac329af6acb6d4b7b770b3"
+      },
+      {
+        "package": "kerberos",
+        "name": "kerberos-v7.1.0-napi-v9-linux-arm64.tar.gz.sig",
+        "url": "https://github.com/mongodb-js/kerberos/releases/download/v7.1.0/kerberos-v7.1.0-napi-v9-linux-arm64.tar.gz.sig",
+        "sha256": "7ce7ddb69abb63a623eed385624359f12c529ef7865052f2b4cbcd7c2aaa626d"
+      },
+      {
+        "package": "kerberos",
+        "name": "kerberos-v7.1.0-napi-v9-linux-x64.tar.gz",
+        "url": "https://github.com/mongodb-js/kerberos/releases/download/v7.1.0/kerberos-v7.1.0-napi-v9-linux-x64.tar.gz",
+        "sha256": "75a9d7a3b54ba88f10573f0b9ce8c14af8ae863ac0993c8e087137c4cfcc97ea"
+      },
+      {
+        "package": "kerberos",
+        "name": "kerberos-v7.1.0-napi-v9-linux-x64.tar.gz.sig",
+        "url": "https://github.com/mongodb-js/kerberos/releases/download/v7.1.0/kerberos-v7.1.0-napi-v9-linux-x64.tar.gz.sig",
+        "sha256": "b6773815d9f9eff5afe95e051afd998e7f4521e3a4fe121552b5b400d9baca39"
+      },
+      {
+        "package": "mongodb-client-encryption",
+        "name": "mongodb-client-encryption-v7.2.2-napi-v9-linux-arm64.tar.gz",
+        "url": "https://github.com/mongodb-js/mongodb-client-encryption/releases/download/v7.2.2/mongodb-client-encryption-v7.2.2-napi-v9-linux-arm64.tar.gz",
+        "sha256": "a98652c532c37e48ff62d99e52c519ecd6d0046e7620951bc335031ef36005a8"
+      },
+      {
+        "package": "mongodb-client-encryption",
+        "name": "mongodb-client-encryption-v7.2.2-napi-v9-linux-arm64.tar.gz.sig",
+        "url": "https://github.com/mongodb-js/mongodb-client-encryption/releases/download/v7.2.2/mongodb-client-encryption-v7.2.2-napi-v9-linux-arm64.tar.gz.sig",
+        "sha256": "32bb97160085dc388f63d6f874327db2e7b6f82d7aad16d3cc3beec1845a2e19"
+      },
+      {
+        "package": "mongodb-client-encryption",
+        "name": "mongodb-client-encryption-v7.2.2-napi-v9-linux-x64.tar.gz",
+        "url": "https://github.com/mongodb-js/mongodb-client-encryption/releases/download/v7.2.2/mongodb-client-encryption-v7.2.2-napi-v9-linux-x64.tar.gz",
+        "sha256": "6544a6593710f1417c39c27dca9284d1e3006b81ebadb610999c05a55b89a888"
+      },
+      {
+        "package": "mongodb-client-encryption",
+        "name": "mongodb-client-encryption-v7.2.2-napi-v9-linux-x64.tar.gz.sig",
+        "url": "https://github.com/mongodb-js/mongodb-client-encryption/releases/download/v7.2.2/mongodb-client-encryption-v7.2.2-napi-v9-linux-x64.tar.gz.sig",
+        "sha256": "b744acc5ff2c49887d8b69fd3f73199036bd223b53c2891b6063ca1274843901"
+      }
+    ]
+  },
+  "lockSHA256": "ef14a08925c8e035de697516c270255f00b76a26d7624e48b28770013d50301d",
+  "rootPackageSHA256": "f40f66a58828bd280436ca14a2f4cab673d4998bbc3928426e11dd9946208d6d",
+  "snippetManager": {
+    "version": "5.9.12",
+    "registryIntegrity": "sha512-Kroqg+ejPJJqkv4OhrLhcQ238E2hWvl6PS2rN+4nzAxrLTDr34aUdAqN+WxR68WJLqGBYlbbT+LLMqgLqJYWcg==",
+    "file": "node_modules/@mongosh/snippet-manager/lib/snippet-manager.js",
+    "originalSHA256": "0ee27150b6c2ed412e0c93aacb49a820d9dc52bb9563a25e111e45e8efa499d0",
+    "patchedSHA256": "088f8c62195adb940ab50e54e5d1677942bf58e124e64777787df32f9af6d4a6",
+    "oldCall": "await pipeline(npmTarball.body, tar.x({ strip: 1, C: npmdir }));",
+    "newCall": "await tar.x({ input: npmTarball.body instanceof stream_1.Readable ? stream_1.Readable.toWeb(npmTarball.body) : npmTarball.body, strip: 1, cwd: npmdir });"
+  },
+  "nativeModules": {
+    "@mongodb-js/native-machine-id": "0.3.16",
+    "glibc-version": "1.0.1",
+    "kerberos": "7.1.0",
+    "mongodb-client-encryption": "7.2.2",
+    "mongodb-crypt-library-version": "2.0.1",
+    "os-dns-native": "2.1.6"
+  },
+  "rebuildModules": [
+    "@mongodb-js/native-machine-id",
+    "glibc-version",
+    "mongodb-crypt-library-version",
+    "os-dns-native"
+  ],
+  "abiCeilings": {
+    "glibc": "2.28",
+    "glibcxx": "3.4.25"
+  }
+}

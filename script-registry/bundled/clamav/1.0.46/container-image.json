@@ -1,0 +1,9 @@
+{
+  "softwareVersion": "1.4.7",
+  "architecture": "amd64",
+  "imageRef": "clamav/clamav@sha256:daf2378b7ddeca39091329865aab1735d4879c2d4e0b6fc333415b7d19d9a737",
+  "imageManifestDigest": "sha256:daf2378b7ddeca39091329865aab1735d4879c2d4e0b6fc333415b7d19d9a737",
+  "imageConfigID": "sha256:50cc3e2ccbff60a552d6f40bc71475ca3d728b57d3021b404f77b98dd68bc42c",
+  "upstreamTag": "clamav/clamav:1.4.7_base",
+  "qualification": "Official immutable registry metadata only; CentOS7 native lifecycle and signed database acceptance pending. Not added to Manifest compatibility yet."
+}
