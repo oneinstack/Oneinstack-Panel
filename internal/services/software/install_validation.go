@@ -342,7 +342,7 @@ func (installer *Installer) resolveInstallParams(ctx context.Context, params *in
 		return nil, &InstallParameterError{Field: "install", Message: "installation parameters are required"}
 	}
 	if !params.MigrateExistingNginx || (params.Key != "webserver" && params.Key != "nginx") {
-		if err := legacyoneinstack.ProtectMutation(app.DB(), params.Key); err != nil {
+		if err := legacyoneinstack.ProtectInstallation(app.DB(), params.Key, params.Version, params.Parameters); err != nil {
 			return nil, err
 		}
 	}

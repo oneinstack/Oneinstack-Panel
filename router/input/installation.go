@@ -128,6 +128,7 @@ type RemoveParams struct {
 	ArchiveRetentionDays    int    `json:"archiveRetentionDays,omitempty"`
 	ConfirmArchiveRetention bool   `json:"confirmArchiveRetention,omitempty"`
 	TaskID                  string `json:"-"`
+	ExternalRevision        string `json:"externalRevision,omitempty"`
 	// Parameters contains only values declared by the signed component
 	// manifest, for example PRESERVE_DATA during uninstall.
 	Parameters map[string]string `json:"parameters,omitempty"`

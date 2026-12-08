@@ -784,9 +784,9 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 			groupedResults[i].ManagementNotice = legacyoneinstack.MigrationUnavailableNotice
 			switch item.Component {
 			case "nginx":
-				groupedResults[i].ManagementNotice = "Nginx 已接管。可通过显式迁移预检核对模块、配置、证书和服务身份；迁移前不可直接升级或卸载。"
+				groupedResults[i].ManagementNotice = "Nginx 已接管。支持已验证的服务控制和保留数据卸载；升级需通过显式迁移预检核对模块、配置、证书和服务身份。"
 			case "redis":
-				groupedResults[i].ManagementNotice = "Redis 已接管。可通过显式迁移预检核对原地迁移条件；迁移前不可直接升级或卸载。"
+				groupedResults[i].ManagementNotice = "Redis 已接管。支持已验证的服务控制和保留数据卸载；升级需通过显式迁移预检核对原地迁移条件。"
 			case "mysql", "mariadb", "percona", "postgresql", "mongodb":
 				groupedResults[i].ManagementNotice += " 如需管理数据库，请在数据库页面使用原有账号和密码添加连接。"
 			}

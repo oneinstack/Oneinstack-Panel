@@ -121,7 +121,19 @@ func (m *Manager) GetBackup(backupID string) (*models.WebsiteBackup, error) {
 		return nil, err
 	}
 	var backup models.WebsiteBackup
-	if err := m.db.First(&backup, "id = ?", strings.TrimSpace(backupID)).Error; err != nil {
+	err := m.db.First(&backup, "id = ?", strings.TrimSpace(backupID)).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// A create response identifies the asynchronous backup task. Resolve
+		// that ID only once the backup succeeded, never a restore/delete task
+		// or a partially written safety snapshot.
+		var task models.WebsiteTask
+		if taskErr := m.db.Where("id = ? AND operation = ? AND status = ? AND result_backup_id <> ''",
+			strings.TrimSpace(backupID), models.WebsiteTaskOperationBackup, models.WebsiteTaskStatusSucceeded).First(&task).Error; taskErr != nil {
+			return nil, taskErr
+		}
+		err = m.db.First(&backup, "id = ?", task.ResultBackupID).Error
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &backup, nil

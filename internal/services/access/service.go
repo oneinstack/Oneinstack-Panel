@@ -252,13 +252,12 @@ func builtinRoles() []struct {
 			Role: models.Role{
 				Code:        RoleObserver,
 				Name:        "只读观察员",
-				Description: "可查看概览、运行日志和本人任务",
+				Description: "可查看概览和运行日志；不授予软件、网站或计划任务访问权限",
 				Builtin:     true,
 			},
 			Permissions: []string{
 				PermissionDashboardRead,
 				PermissionRuntimeLogRead,
-				PermissionTaskReadSelf,
 				PermissionBastionRead,
 			},
 		},
@@ -803,7 +802,7 @@ func passwordChangeReason(user models.User) *string {
 	return &reason
 }
 
-func (service *Service) CreateUser(username, password string, isAdmin bool, roleCodes []string) (*models.User, error) {
+func (service *Service) CreateUser(username, password string, isAdmin bool, roleCodes []string, mustChangePassword ...bool) (*models.User, error) {
 	if service.db == nil {
 		return nil, errors.New("database is not initialized")
 	}
@@ -826,6 +825,12 @@ func (service *Service) CreateUser(username, password string, isAdmin bool, role
 		FirstJoin:          false,
 		MustChangePassword: true,
 		SecurityVersion:    1,
+	}
+	// Existing callers retain the secure first-login default. Only an explicit
+	// administrator choice can create an account without a password change.
+	if len(mustChangePassword) > 0 && !mustChangePassword[0] {
+		user.MustChangePassword = false
+		user.FirstJoin = true
 	}
 	err = service.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(user).Error; err != nil {

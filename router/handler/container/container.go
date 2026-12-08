@@ -528,6 +528,10 @@ func GetContainerCreateTask(c *gin.Context) {
 func containerTaskResponse(task *models.ContainerTask) gin.H {
 	result := gin.H{"taskId": task.ID, "operation": task.Operation, "status": task.Status, "progress": task.Progress,
 		"statusUrl": "/v1/containers/tasks/" + task.ID, "streamUrl": "/v1/containers/tasks/" + task.ID + "/events"}
+	if task.Operation == models.ContainerTaskOperationCreate {
+		result["autoStarted"] = false
+		result["startRequired"] = true
+	}
 	if task.ContainerID != "" {
 		result["containerId"] = task.ContainerID
 	}
@@ -1632,6 +1636,11 @@ func requestContext(c *gin.Context) (context.Context, context.CancelFunc) {
 }
 
 func badRequest(c *gin.Context, err error) {
+	var cpuErr *input.ContainerCPULimitError
+	if errors.As(err, &cpuErr) {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, cpuErr.Error(), "cpuLimit"))
+		return
+	}
 	var environmentErr *input.ContainerEnvironmentError
 	if errors.As(err, &environmentErr) {
 		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, environmentErr.Error(), "environment"))

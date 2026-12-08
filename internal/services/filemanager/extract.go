@@ -187,6 +187,11 @@ func (m *Manager) scanArchive(sourceRelative, format string, options ExtractOpti
 	var totalBytes int64
 	entries := 0
 	err := m.walkArchive(sourceRelative, format, func(entry archiveEntry) error {
+		// tar -czf archive . emits a harmless root directory entry. It does
+		// not name a destination and must never be applied to its permissions.
+		if entry.dir && (entry.name == "." || entry.name == "./") {
+			return nil
+		}
 		name, err := normalizeArchiveEntry(entry.name)
 		if err != nil {
 			return err
@@ -248,6 +253,9 @@ func (m *Manager) extractArchive(sourceRelative, format, payloadRelative, target
 	var processed int64
 	entries := 0
 	err := m.walkArchive(sourceRelative, format, func(entry archiveEntry) error {
+		if entry.dir && (entry.name == "." || entry.name == "./") {
+			return nil
+		}
 		name, err := normalizeArchiveEntry(entry.name)
 		if err != nil {
 			return err

@@ -6,14 +6,35 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
 	"oneinstack/app"
+	"oneinstack/internal/models"
 	"oneinstack/internal/services/legacyoneinstack"
 	"oneinstack/internal/services/script"
 	"oneinstack/router/input"
 )
 
-func inspectLegacyService(ctx context.Context, component string) (ComponentServiceProbe, bool, error) {
-	row, err := legacyoneinstack.Installed(app.DB(), component)
+// An exact PHP request belongs to that installed runtime. An adopted default
+// must not shadow another managed slot or lend its service to a missing version.
+func legacyServiceForVersion(component, version string) (*models.Software, error) {
+	if component == "php" && strings.TrimSpace(version) != "" {
+		row, err := InstalledRuntime(app.DB(), "php", strings.TrimSpace(version), nil)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if row.Origin != legacyoneinstack.Origin {
+			return nil, nil
+		}
+		return &row, nil
+	}
+	return legacyoneinstack.Installed(app.DB(), component)
+}
+
+func inspectLegacyService(ctx context.Context, component, version string) (ComponentServiceProbe, bool, error) {
+	row, err := legacyServiceForVersion(component, version)
 	if err != nil || row == nil {
 		return ComponentServiceProbe{}, false, err
 	}
@@ -44,8 +65,36 @@ func inspectLegacyService(ctx context.Context, component string) (ComponentServi
 	return probe, true, nil
 }
 
+func legacyUninstallScript(ctx context.Context, params *input.RemoveParams) (*script.ScriptInfo, *input.InstallParams, bool, error) {
+	policy := params.DataPolicy
+	if policy == "" {
+		policy = installParameterValue(params.Parameters, "data-policy")
+	}
+	plan, err := legacyoneinstack.PlanUninstall(ctx, app.DB(), params.Name, params.Version, policy)
+	if err != nil || plan == nil {
+		return nil, nil, plan != nil, err
+	}
+	revision := params.ExternalRevision
+	if revision == "" {
+		revision = params.Parameters["external-revision"]
+	}
+	if revision == "" || revision != plan.Revision {
+		return nil, nil, true, errors.New("CONFIG_REVISION_CONFLICT: 接管组件卸载需要有效预览，请重新预览并确认")
+	}
+	c := plan.Component
+	missing := "false"
+	if plan.Missing {
+		missing = "true"
+	}
+	info := &script.ScriptInfo{Name: c.ID, Type: script.ScriptTypeUninstall, Content: legacyoneinstack.UninstallScript,
+		Source: legacyoneinstack.Origin, ActionName: "uninstall", Version: c.Version,
+		Params:   map[string]string{"LEGACY_SERVICE": c.Service, "LEGACY_INSTALL_DIR": c.InstallDir, "LEGACY_UNIT_FILE": plan.UnitPath, "LEGACY_MISSING": missing, "LEGACY_DATA_POLICY": "preserve"},
+		Timeouts: map[string]time.Duration{"uninstall": 120 * time.Second}}
+	return info, &input.InstallParams{Key: c.Key, Version: c.Version}, true, nil
+}
+
 func (installer *Installer) legacyServiceAction(ctx context.Context, component, version, action, logPath string, observer script.ExecutionObserver) (string, bool, error) {
-	row, err := legacyoneinstack.Installed(app.DB(), component)
+	row, err := legacyServiceForVersion(component, version)
 	if err != nil || row == nil {
 		return "", false, err
 	}

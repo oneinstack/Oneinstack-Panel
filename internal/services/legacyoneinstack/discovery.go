@@ -65,6 +65,7 @@ type Site struct {
 type Report struct {
 	ImportedComponents int         `json:"-"`
 	ImportedSites      int         `json:"-"`
+	MissingComponents  []int       `json:"-"`
 	SourceDir          string      `json:"sourceDir,omitempty"`
 	System             string      `json:"system"`
 	SystemVersion      string      `json:"systemVersion,omitempty"`
@@ -79,6 +80,7 @@ type Report struct {
 var versionPattern = regexp.MustCompile(`\b[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][0-9A-Za-z._-]+)?`)
 var safeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,126}$`)
 var assignment = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_]*)=(.*)$`)
+var unitExecutionMetadata = regexp.MustCompile(`;\s+(?:start_time|stop_time|pid|code|status)=[^;}]*`)
 
 // ReadFile rejects symlinks in the whole path and bounds reads. The scanner
 // only accepts static paths, never shell substitutions or arbitrary commands.
@@ -218,9 +220,19 @@ func unit(ctx context.Context, name string) (map[string]string, error) {
 }
 
 func unitIdentity(values map[string]string) string {
-	identity := values["Id"] + "\n" + values["ExecStart"] + "\n" + values["FragmentPath"] + "\n" + values["SourcePath"]
-	for _, path := range []string{values["FragmentPath"], values["SourcePath"]} {
+	// systemd includes the last execution's PID/timestamps/result in ExecStart.
+	// A normal restart must not look like a replacement unit. Configuration
+	// identity is bound to static commands and the actual unit/drop-in bytes.
+	commandIdentity := unitExecutionMetadata.ReplaceAllString(values["ExecStart"], "")
+	identity := values["Id"] + "\n" + commandIdentity + "\n" + values["FragmentPath"] + "\n" + values["SourcePath"] + "\n" + values["DropInPaths"]
+	paths := append([]string{values["FragmentPath"], values["SourcePath"]}, strings.Fields(values["DropInPaths"])...)
+	for _, path := range paths {
 		if path != "" {
+			// Debian's /lib is commonly an alias of /usr/lib. Hash the
+			// actual systemd unit bytes while keeping runtime paths strict.
+			if resolved, err := filepath.EvalSymlinks(path); err == nil {
+				path = resolved
+			}
 			if data, err := ReadFile(path); err == nil {
 				identity += "\n" + digest(data)
 			}
@@ -230,6 +242,50 @@ func unitIdentity(values map[string]string) string {
 }
 
 func digest(data []byte) string { hash := sha256.Sum256(data); return hex.EncodeToString(hash[:]) }
+
+// RefreshComponent keeps non-default, previously adopted installations in the
+// discovery set. A missing options.conf entry must not strand their controls.
+func RefreshComponent(ctx context.Context, c Component) (Component, error) {
+	for _, path := range []string{c.Binary, c.InstallDir, c.Config} {
+		if path != "" {
+			if err := ValidatePath(path); err != nil {
+				return c, err
+			}
+		}
+	}
+	version := RuntimeVersion(ctx, c)
+	if version == "" {
+		return c, errors.New("runtime version is unavailable")
+	}
+	c.Version = version
+	previous := c.Service
+	c.Service, c.UnitIdentity, c.ActiveState, c.CanReload = "", "", "", false
+	for _, spec := range componentSpecs {
+		if spec.id != c.ID && !(spec.id == "php" && strings.HasPrefix(c.ID, "php-")) {
+			continue
+		}
+		managed := "oneinstack-" + c.ID
+		if c.ID == "apache" {
+			managed = "oneinstack-httpd"
+		}
+		for _, name := range append([]string{previous, managed}, spec.services...) {
+			values, err := unit(ctx, name)
+			if err != nil {
+				continue
+			}
+			identity := values["ExecStart"]
+			if data, err := ReadFile(values["SourcePath"]); err == nil {
+				identity += "\n" + string(data)
+			}
+			if !strings.Contains(identity, c.Binary) && !strings.Contains(identity, c.InstallDir+"/") {
+				continue
+			}
+			c.Service, c.UnitIdentity, c.ActiveState, c.CanReload = name, unitIdentity(values), values["ActiveState"], values["CanReload"] == "yes"
+			return c, nil
+		}
+	}
+	return c, nil
+}
 
 func Scan(ctx context.Context, sourceDir string) (*Report, error) {
 	r := &Report{System: runtime.GOOS, Architecture: runtime.GOARCH, Components: []Component{}, Sites: []Site{}, Warnings: []string{}, options: map[string]string{}}
@@ -326,6 +382,14 @@ func Scan(ctx context.Context, sourceDir string) (*Report, error) {
 			continue
 		}
 		c.Config = filepath.Join(dir, spec.config)
+		// Tengine installations may keep nginx.conf as an in-directory alias
+		// for tengine.conf. Bind to the verified target rather than storing a
+		// symlink that DecodeComponent correctly refuses to control.
+		if spec.web {
+			if resolved, err := filepath.EvalSymlinks(c.Config); err == nil && strings.HasPrefix(resolved, dir+"/") && ValidatePath(resolved) == nil {
+				c.Config = resolved
+			}
+		}
 		c.DataDir = r.options[strings.TrimSuffix(spec.option, "_install_dir")+"_data_dir"]
 		if spec.group == "database" {
 			if _, err := ReadFile(c.Config); err != nil {
@@ -363,7 +427,14 @@ func Scan(ctx context.Context, sourceDir string) (*Report, error) {
 				}
 			}
 		}
-		for _, name := range spec.services {
+		// Panel components use a namespaced unit on both Debian and RHEL
+		// families. Still bind ExecStart to the discovered binary/directory;
+		// the name alone is never sufficient evidence of ownership.
+		managedService := "oneinstack-" + spec.id
+		if spec.id == "apache" {
+			managedService = "oneinstack-httpd"
+		}
+		for _, name := range append([]string{managedService}, spec.services...) {
 			values, err := unit(ctx, name)
 			if err != nil {
 				continue

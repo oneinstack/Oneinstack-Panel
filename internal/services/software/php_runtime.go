@@ -118,6 +118,16 @@ func ListPHPRuntimes(ctx context.Context, db *gorm.DB) ([]PHPRuntime, error) {
 				}
 			}
 		}
+		if item.Ready && db.Migrator().HasTable(&models.SoftwareTask{}) {
+			var pending int64
+			if err := db.WithContext(ctx).Model(&models.SoftwareTask{}).Where("component = ? AND operation IN ? AND (requested_version = ? OR requested_version = '') AND status NOT IN ?", "php", []string{"stop", "uninstall"}, version, []string{"succeeded", "failed", "canceled", "interrupted"}).Count(&pending).Error; err != nil {
+				return nil, err
+			}
+			if pending > 0 {
+				item.Ready = false
+				item.UnavailableReason = "PHP_RUNTIME_BUSY"
+			}
+		}
 		result = append(result, item)
 	}
 	return result, nil

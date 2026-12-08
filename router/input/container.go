@@ -2,6 +2,8 @@ package input
 
 import (
 	"encoding/json"
+	"math"
+	"strconv"
 	"strings"
 )
 
@@ -95,6 +97,49 @@ type ContainerCreateRequest struct {
 	Memory        *int64                 `json:"memory,omitempty"`      // Compatibility alias, in MB.
 	Labels        map[string]string      `json:"labels,omitempty"`
 	Environment   ContainerEnvironment   `json:"environment,omitempty"`
+}
+
+// ContainerCPULimitError keeps JSON conversion errors attributable to the
+// resource field instead of turning them into a generic request-body error.
+type ContainerCPULimitError struct{}
+
+func (*ContainerCPULimitError) Error() string {
+	return "cpuLimit 必须为 0 到 256 之间的有限数字或数字字符串，空字符串表示不限制"
+}
+
+// Decode form-style numeric CPU values without changing the public float64
+// field or the representation consumed by the task engine and Docker adapter.
+func (request *ContainerCreateRequest) UnmarshalJSON(data []byte) error {
+	type body ContainerCreateRequest
+	decoded := body(*request)
+	wire := struct {
+		*body
+		CPULimit json.RawMessage `json:"cpuLimit"`
+	}{body: &decoded}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if len(wire.CPULimit) != 0 {
+		text := strings.TrimSpace(string(wire.CPULimit))
+		if text == "null" {
+			text = ""
+		} else if strings.HasPrefix(text, `"`) {
+			if err := json.Unmarshal(wire.CPULimit, &text); err != nil {
+				return &ContainerCPULimitError{}
+			}
+			text = strings.TrimSpace(text)
+		}
+		decoded.CPULimit = 0
+		if text != "" {
+			value, err := strconv.ParseFloat(text, 64)
+			if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 256 {
+				return &ContainerCPULimitError{}
+			}
+			decoded.CPULimit = value
+		}
+	}
+	*request = ContainerCreateRequest(decoded)
+	return nil
 }
 
 type ContainerPortMapping struct {

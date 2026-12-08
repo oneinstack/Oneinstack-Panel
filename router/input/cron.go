@@ -1,6 +1,9 @@
 package input
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 type CronParam struct {
 	Page
@@ -31,6 +34,8 @@ func (p *AddCronParam) UnmarshalJSON(data []byte) error {
 	type base AddCronParam
 	type payload struct {
 		base
+		Schedule                json.RawMessage   `json:"schedule"`
+		TaskTypeAlias           *string           `json:"type"`
 		TaskTypeSnake           *string           `json:"task_type"`
 		TaskTypeCamel           *string           `json:"taskType"`
 		TemplateIDSnake         *string           `json:"template_id"`
@@ -47,10 +52,26 @@ func (p *AddCronParam) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*p = AddCronParam(raw.base)
+	if len(raw.Schedule) > 0 {
+		if err := json.Unmarshal(raw.Schedule, &p.Schedule); err != nil {
+			var expression string
+			if err := json.Unmarshal(raw.Schedule, &expression); err != nil {
+				return fmt.Errorf("schedule: expected a cron string or an array of cron strings")
+			}
+			p.Schedule = []string{expression}
+		}
+	}
 	if raw.TaskTypeSnake != nil {
 		p.TaskType = *raw.TaskTypeSnake
 	} else if raw.TaskTypeCamel != nil {
 		p.TaskType = *raw.TaskTypeCamel
+	} else if raw.TaskTypeAlias != nil {
+		p.TaskType = *raw.TaskTypeAlias
+	}
+	for _, value := range []*string{raw.TaskTypeSnake, raw.TaskTypeCamel, raw.TaskTypeAlias} {
+		if value != nil && *value != p.TaskType {
+			return fmt.Errorf("task_type, taskType and type must agree")
+		}
 	}
 	if raw.TemplateIDSnake != nil {
 		p.TemplateID = *raw.TemplateIDSnake

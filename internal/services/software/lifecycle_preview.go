@@ -49,7 +49,30 @@ func PreviewUninstallLifecycle(ctx context.Context, params *input.RemoveParams) 
 	if err := params.NormalizeIdentity(); err != nil {
 		return LifecyclePreview{}, err
 	}
-	if err := legacyoneinstack.ProtectMutation(app.DB(), params.Name); err != nil {
+	if plan, err := legacyoneinstack.PlanUninstall(ctx, app.DB(), params.Name, params.Version, params.DataPolicy); err != nil {
+		return LifecyclePreview{}, err
+	} else if plan != nil {
+		if params.ExternalRevision != "" && params.ExternalRevision != plan.Revision {
+			return LifecyclePreview{}, errors.New("CONFIG_REVISION_CONFLICT: 接管组件已变化，请重新预览卸载")
+		}
+		c := plan.Component
+		params.Version = c.Version
+		preview := LifecyclePreview{Component: c.ID, DisplayName: c.Name, SoftwareVersion: c.Version, LegacyRevision: plan.Revision}
+		if !plan.Missing {
+			preview.Services = []string{c.Service}
+			preview.Paths = []LifecyclePreviewPath{{Path: c.InstallDir, Role: "program", Action: "archive"}, {Path: plan.UnitPath, Role: "service", Action: "archive"}}
+			if c.Config != "" && !strings.HasPrefix(c.Config, c.InstallDir+"/") {
+				preview.Paths = append(preview.Paths, LifecyclePreviewPath{Path: c.Config, Role: "configuration", Action: "preserve"})
+			}
+		}
+		for _, path := range []string{c.DataDir, c.WebRoot, c.LogRoot} {
+			if path != "" {
+				preview.Paths = append(preview.Paths, LifecyclePreviewPath{Path: path, Role: "data", Action: "preserve"})
+			}
+		}
+		return preview, nil
+	}
+	if err := legacyoneinstack.ProtectMutationVersion(app.DB(), params.Name, params.Version); err != nil {
 		return LifecyclePreview{}, err
 	}
 	component, softwareKey, err := componentForRemove(params.Name)

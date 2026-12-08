@@ -333,9 +333,12 @@ func pingPolicyNameEN(blocked bool) string {
 	return "allowed"
 }
 
-func (s *Service) rejectRuleCollision(ctx context.Context, requested normalizedRule, excludeID int64) error {
+func (s *Service) rejectRuleCollision(ctx context.Context, requested normalizedRule, excludeID int64, inactiveBackends ...string) error {
 	var candidates []models.IptablesRule
 	tx := s.db.Order("protected DESC, state DESC, id ASC")
+	if len(inactiveBackends) > 0 {
+		tx = tx.Where("(backend IS NULL OR backend = '' OR backend NOT IN ?)", inactiveBackends)
+	}
 	if excludeID > 0 {
 		tx = tx.Where("id <> ?", excludeID)
 	}

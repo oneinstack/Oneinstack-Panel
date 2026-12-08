@@ -208,8 +208,12 @@ func CreateUser(c *gin.Context) {
 		core.HandleError(c, err)
 		return
 	}
+	mustChange := true
+	if request.MustChangePassword != nil {
+		mustChange = *request.MustChangePassword
+	}
 	user, err := accessservice.NewService(app.DB()).
-		CreateUser(request.Username, request.Password, request.IsAdmin, request.RoleCodes)
+		CreateUser(request.Username, request.Password, request.IsAdmin, request.RoleCodes, mustChange)
 	if err != nil {
 		if errors.Is(err, accessservice.ErrRoleNotFound) {
 			handleRBACError(c, err, "创建用户")

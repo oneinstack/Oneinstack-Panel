@@ -10,6 +10,14 @@ import (
 //go:embed service.sh
 var ServiceScript string
 
+func ServiceRevision(ctx context.Context, service string) (string, error) {
+	values, err := unit(ctx, service)
+	if err != nil {
+		return "", err
+	}
+	return unitIdentity(values), nil
+}
+
 // VerifyService binds controls to the exact service discovered during import.
 // A replacement unit must be scanned again before Panel can control it.
 func VerifyService(ctx context.Context, c Component) (map[string]string, error) {

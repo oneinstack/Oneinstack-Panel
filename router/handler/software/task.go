@@ -78,10 +78,41 @@ func getTaskManager() (*softwaretask.Manager, error) {
 					return nil
 				}
 				if request.Operation == "adopt" {
-					ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+					ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 					defer cancel()
 					reporter.OnActionStart("precheck")
-					report, err := legacyoneinstack.Scan(ctx, request.Parameters["source-dir"])
+					if expected := request.Parameters["web-runtime-revision"]; expected != "" {
+						current, err := websiteService.WebRuntimeRevision()
+						if err != nil || current != expected {
+							return errors.New("CONFIG_REVISION_CONFLICT: Web runtime changed after confirmation; retry discovery")
+						}
+						reporter.OnActionComplete("precheck")
+						resolve := websiteService.DefaultService
+						if request.Parameters["web-action"] == "log-rotation" {
+							resolve = websiteService.InspectDefaultService
+						}
+						service, err := resolve()
+						if err != nil {
+							return err
+						}
+						repaired := 0
+						if request.Parameters["web-action"] == "log-rotation" {
+							err = service.ConfigureLogRotation(ctx)
+						} else {
+							repaired, err = service.MigrateManagedWebsites(ctx)
+						}
+						if err != nil {
+							return err
+						}
+						data, _ := json.Marshal(map[string]any{"websites": repaired, "action": request.Parameters["web-action"]})
+						if err := os.WriteFile(logPath, append(data, '\n'), 0600); err != nil {
+							return err
+						}
+						reporter.OnActionStart("verify")
+						reporter.OnActionComplete("verify")
+						return nil
+					}
+					report, err := legacyoneinstack.ScanInstalled(ctx, db, request.Parameters["source-dir"])
 					if err != nil {
 						return err
 					}
@@ -310,6 +341,9 @@ func restoreManagedWebsiteConfigs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if _, err := service.MigrateManagedWebsites(ctx); err != nil {
+		return err
+	}
 	count, err := service.RestoreMissingManagedConfigs(ctx)
 	if err != nil {
 		return err
@@ -400,7 +434,7 @@ func SubmitOfflineInstallationTask(
 	requestedBy int64,
 ) (*models.SoftwareTask, error) {
 	softwareService.NormalizeInstallParams(&req)
-	if err := legacyoneinstack.ProtectMutation(app.DB(), req.Key); err != nil {
+	if err := legacyoneinstack.ProtectInstallation(app.DB(), req.Key, req.Version, req.Parameters); err != nil {
 		return nil, err
 	}
 	registry, err := scriptregistry.New(app.ONE_CONFIG.ScriptCenter)
@@ -429,7 +463,7 @@ func submitInstallationTask(
 	req input.InstallParams,
 	requestedBy int64,
 ) (*models.SoftwareTask, error) {
-	if err := legacyoneinstack.ProtectMutation(app.DB(), strings.TrimSpace(req.Key)); err != nil {
+	if err := legacyoneinstack.ProtectInstallation(app.DB(), strings.TrimSpace(req.Key), req.Version, req.Parameters); err != nil {
 		return nil, err
 	}
 	explicitParameters := explicitInstallParameters(req)

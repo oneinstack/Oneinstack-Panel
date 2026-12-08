@@ -125,6 +125,8 @@ type webServerCandidate struct {
 	Config        string
 	Priority      int
 	SystemdActive bool
+	RuntimePrefix string
+	RuntimeConfig string
 }
 
 type systemdShowLookup func(unit string, properties ...string) (map[string]string, error)
@@ -146,17 +148,13 @@ func DetectWebServer() (WebServerInfo, error) {
 		score     int
 	}
 	var ranked []rankedCandidate
-	seen := make(map[string]struct{})
+	seen := make(map[string]int)
 	for _, candidate := range candidates {
 		binary := filepath.Clean(strings.TrimSpace(candidate.Binary))
 		if binary == "." || !filepath.IsAbs(binary) {
 			continue
 		}
 		canonical := canonicalPath(binary)
-		if _, exists := seen[canonical]; exists {
-			continue
-		}
-		seen[canonical] = struct{}{}
 		info, err := os.Stat(binary)
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			continue
@@ -168,6 +166,18 @@ func DetectWebServer() (WebServerInfo, error) {
 		if installedComponents[candidate.Component] {
 			score += 100
 		}
+		if index, exists := seen[canonical]; exists {
+			previous := ranked[index]
+			// An earlier stale import must not hide a verified active unit.
+			// Distinct active units remain ambiguous even for one binary.
+			if candidate.SystemdActive && previous.candidate.SystemdActive && candidate.Service != previous.candidate.Service {
+				ranked = append(ranked, rankedCandidate{candidate: candidate, score: score})
+			} else if candidate.SystemdActive && !previous.candidate.SystemdActive || candidate.SystemdActive == previous.candidate.SystemdActive && score > previous.score {
+				ranked[index] = rankedCandidate{candidate: candidate, score: score}
+			}
+			continue
+		}
+		seen[canonical] = len(ranked)
 		ranked = append(ranked, rankedCandidate{candidate: candidate, score: score})
 	}
 	if len(ranked) == 0 {
@@ -238,6 +248,9 @@ func DetectWebServer() (WebServerInfo, error) {
 		prefix = detectedPrefix
 		configRoot = detectedConfig
 	}
+	if selected.RuntimePrefix != "" {
+		prefix = selected.RuntimePrefix
+	}
 	if selected.Component == "caddy" {
 		configRoot = resolveCaddyConfigRoot(selected.Binary, configRoot)
 	}
@@ -256,6 +269,14 @@ func DetectWebServer() (WebServerInfo, error) {
 		}
 	}
 	mainConfig := filepath.Join(configRoot, mainConfigName)
+	if selected.RuntimeConfig != "" {
+		mainConfig = selected.RuntimeConfig
+		if !filepath.IsAbs(mainConfig) {
+			mainConfig = filepath.Join(prefix, mainConfig)
+		}
+		configRoot = filepath.Dir(mainConfig)
+	}
+	runtimeCandidate.Prefix, runtimeCandidate.Config = prefix, configRoot
 	configurationAvailable := isRegularFile(mainConfig)
 	siteConfigDir := detectSiteConfigDir(configRoot, mainConfig)
 	version := inspectWebServerVersion(selected.Component, selected.Binary)
@@ -1289,6 +1310,16 @@ func managedWebServerCandidatesWithLookup(lookup systemdShowLookup) []webServerC
 		}
 		seen[key] = struct{}{}
 		prefix, config := defaultManagedWebServerLayout(definition.component, binary)
+		runtimePrefix, runtimeConfig := "", ""
+		if nginxCompatible(definition.component) {
+			runtimePrefix = parseSystemdRuntimeFlag(properties["ExecStart"], "-p")
+			if runtimePrefix != "" && !filepath.IsAbs(runtimePrefix) {
+				runtimePrefix = ""
+			}
+			runtimeConfig = parseSystemdRuntimeFlag(properties["ExecStart"], "-c")
+		} else if definition.component == "apache" {
+			runtimeConfig = parseSystemdRuntimeFlag(properties["ExecStart"], "-f")
+		}
 		if definition.component == "caddy" {
 			// Caddy does not expose Nginx-style --conf-path metadata via -V.
 			// Prefer the path from the actual systemd command line so execution
@@ -1299,18 +1330,42 @@ func managedWebServerCandidatesWithLookup(lookup systemdShowLookup) []webServerC
 			}
 		}
 		candidates = append(candidates, webServerCandidate{
-			Component: definition.component,
-			Name:      definition.name,
-			Service:   serviceName,
-			Binary:    binary,
-			Prefix:    prefix,
-			Config:    config,
-			Priority:  definition.priority,
+			Component:     definition.component,
+			Name:          definition.name,
+			Service:       serviceName,
+			Binary:        binary,
+			Prefix:        prefix,
+			Config:        config,
+			Priority:      definition.priority,
+			RuntimePrefix: runtimePrefix,
+			RuntimeConfig: runtimeConfig,
 			SystemdActive: strings.EqualFold(properties["ActiveState"], "active") &&
 				(strings.TrimSpace(properties["SubState"]) == "" || strings.EqualFold(properties["SubState"], "running")),
 		})
 	}
 	return candidates
+}
+
+// Read systemd's argv as data. Never execute a unit command line through a shell.
+func parseSystemdRuntimeFlag(value, flag string) string {
+	fields := strings.Fields(value)
+	for index, field := range fields {
+		candidate := ""
+		if field == flag && index+1 < len(fields) {
+			candidate = fields[index+1]
+		} else if strings.HasPrefix(field, flag) && len(field) > len(flag) {
+			candidate = strings.TrimPrefix(field, flag)
+		}
+		candidate = strings.Trim(candidate, "{};\"'")
+		if candidate == "" || strings.ContainsAny(candidate, "\x00\r\n$`|&<>()\\") || filepath.Clean(candidate) == "." {
+			continue
+		}
+		if candidate == ".." || strings.HasPrefix(candidate, "../") {
+			continue
+		}
+		return filepath.Clean(candidate)
+	}
+	return ""
 }
 
 func systemctlShowProperties(unit string, properties ...string) (map[string]string, error) {
@@ -1506,8 +1561,8 @@ func runningExecutableSet() map[string]bool {
 
 // webServerIsRunning uses the same detected binary and configuration layout as
 // the publisher. The process executable scan is fast, while the PID-file
-// fallback keeps OpenResty detection correct when /proc executable links are
-// unavailable to the Panel process.
+// fallback verifies the exact executable of the configured master PID. Stale
+// PID files and reused process IDs do not establish Web runtime identity.
 func webServerIsRunning(candidate webServerCandidate, runningExecutables map[string]bool) bool {
 	if runningExecutables[canonicalPath(filepath.Clean(candidate.Binary))] {
 		return true
@@ -1537,6 +1592,10 @@ func webServerIsRunning(candidate webServerCandidate, runningExecutables map[str
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil || pid <= 0 {
+		return false
+	}
+	executable, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+	if err != nil || canonicalPath(strings.TrimSuffix(executable, " (deleted)")) != canonicalPath(candidate.Binary) {
 		return false
 	}
 	err = syscall.Kill(pid, 0)

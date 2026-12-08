@@ -1104,6 +1104,7 @@ func normalizeSoftwareLifecyclePreviewPayload(ctx context.Context, operation str
 			}
 		}
 		request.ResolvedPackage = preview.PackagePin
+		request.ExternalRevision = preview.LegacyRevision
 		encoded, err := json.Marshal(request)
 		if err != nil {
 			return nil, fmt.Errorf("固定软件卸载包: %w", err)
@@ -1467,7 +1468,7 @@ func normalizeSoftwareConfigurePayload(ctx context.Context, payload json.RawMess
 	if request.Component == "" {
 		return nil, errSoftwareConfigurationComponentRequired
 	}
-	if err := legacyoneinstack.ProtectMutation(app.DB(), request.Component); err != nil {
+	if err := legacyoneinstack.ProtectMutationVersion(app.DB(), request.Component, request.Version); err != nil {
 		return nil, err
 	}
 	restoreFromID := strings.TrimSpace(request.RestoreFromID)
@@ -2647,6 +2648,29 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		if err != nil {
 			return previewservice.Document{}, "", err
 		}
+		if lifecycle.LegacyRevision != "" {
+			document.Review.Reason = "卸载接管组件：停止并禁用已验证的服务，归档程序和服务文件，保留网站、日志及数据库数据；程序已不存在时仅清理面板旧记录"
+			document.EffectiveValues = []previewservice.EffectiveValue{
+				{Key: "component", Value: lifecycle.Component, Source: "discovery"},
+				{Key: "softwareVersion", Value: lifecycle.SoftwareVersion, Source: "discovery"},
+				{Key: "dataPolicy", Value: "preserve", Source: "request"},
+			}
+			for _, service := range lifecycle.Services {
+				document.Actions = append(document.Actions, previewservice.Action{Type: "service", Name: "停止并禁用 " + service, Service: service, Verb: "disable_now"})
+			}
+			for _, path := range lifecycle.Paths {
+				summary := "保留数据；位于安装目录内的数据随程序一起归档"
+				if path.Action == "archive" {
+					archiveRoot := lifecycle.Paths[0].Path + ".oneinstack-removed/<taskId>"
+					summary = "归档至 " + archiveRoot + "；不删除文件"
+				}
+				document.Files = append(document.Files, previewservice.FileChange{Path: path.Path, Role: path.Role, Action: path.Action, ChangeSummary: summary})
+			}
+			document.Impact = previewservice.Impact{WriteFiles: len(lifecycle.Services) > 0, ModifyDatabase: true}
+			document.Rollback = previewservice.Rollback{Supported: false, Summary: "执行失败时尝试恢复原目录和服务状态；完成后归档保留，需人工恢复程序、服务文件并重新扫描接管"}
+			document.Prechecks = []previewservice.Precheck{{Code: "external_ownership", Name: "接管组件归属与依赖", Status: "passed", Message: "已核对实际程序、服务、共用目录与网站依赖，执行前再次校验"}}
+			return document, lifecycleTargetVersion(lifecycle), nil
+		}
 		if lifecycle.Contract {
 			if err := applyLifecyclePreviewDocument(&document, lifecycle, "uninstall", dataPolicy); err != nil {
 				return previewservice.Document{}, "", err
@@ -3199,6 +3223,9 @@ func executeOperation(ctx context.Context, operation string, payload json.RawMes
 		}
 		if value.ConfirmDataDeletion {
 			parameters["delete-data-confirm"] = "true"
+		}
+		if value.ExternalRevision != "" {
+			parameters["external-revision"] = value.ExternalRevision
 		}
 		task, err := manager.SubmitUninstallWithResolvedPackage(value.Name, value.Version, parameters, value.ResolvedPackage, userID)
 		if err != nil {

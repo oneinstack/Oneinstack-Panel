@@ -103,6 +103,7 @@ type renderedWebsiteSettings struct {
 	DenyLocations     string
 	ServerDirectives  string
 	ExtraLocations    string
+	RootProxy         bool
 	AccessLogEnabled  bool
 	ErrorLogEnabled   bool
 }
@@ -1015,6 +1016,11 @@ func renderWebsiteSettings(
 	if settings.DirectoryListing {
 		rendered.AutoIndex = "on"
 	}
+	for _, proxy := range settings.ProxyRules {
+		if proxy.Enabled && strings.TrimSpace(proxy.Path) == "/" {
+			rendered.RootProxy = true
+		}
+	}
 	if err := validateDefaultDocuments(settings.DefaultDocuments); err != nil {
 		return renderedWebsiteSettings{}, err
 	}
@@ -1036,7 +1042,7 @@ func renderWebsiteSettings(
 	if err != nil {
 		return renderedWebsiteSettings{}, err
 	}
-	if site != nil && strings.EqualFold(site.Type, "proxy") && (rewrite.directives != "" || rewrite.locations != "") {
+	if (rendered.RootProxy || site != nil && strings.EqualFold(site.Type, "proxy")) && (rewrite.directives != "" || rewrite.locations != "") {
 		return renderedWebsiteSettings{}, errors.New("反向代理网站不支持伪静态规则，请使用反向代理或重定向设置")
 	}
 	rendered.RewriteDirectives = rewrite.directives
@@ -1199,7 +1205,11 @@ func renderExtraLocations(rootDir string, settings WebsiteSettings) (string, err
 		if !proxy.Enabled {
 			continue
 		}
-		path, err := validateLocationPath(proxy.Path)
+		path := strings.TrimSpace(proxy.Path)
+		var err error
+		if path != "/" {
+			path, err = validateLocationPath(proxy.Path)
+		}
 		if err != nil {
 			return "", &WebsiteSettingsFieldError{Field: fmt.Sprintf("settings.proxy_rules[%d].path", index), Err: err}
 		}
@@ -1211,7 +1221,7 @@ func renderExtraLocations(rootDir string, settings WebsiteSettings) (string, err
 		// replacement. Keep it in the rendered location while using the
 		// normalized path above to detect /api and /api/ collisions.
 		locationPath := path
-		if strings.HasSuffix(strings.TrimSpace(proxy.Path), "/") {
+		if path != "/" && strings.HasSuffix(strings.TrimSpace(proxy.Path), "/") {
 			locationPath += "/"
 		}
 		target, err := validateProxyTarget(proxy.Target)

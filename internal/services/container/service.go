@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -602,7 +603,7 @@ func (s *Service) CreateContainer(ctx context.Context, request ContainerCreateRe
 		}
 		args = append(args, "--cpu-shares", strconv.Itoa(request.CPUWeight))
 	}
-	if request.CPULimit < 0 || request.CPULimit > 256 {
+	if math.IsNaN(request.CPULimit) || math.IsInf(request.CPULimit, 0) || request.CPULimit < 0 || request.CPULimit > 256 {
 		return "", errors.New("CPU限制无效")
 	}
 	if request.CPULimit > 0 {
@@ -818,7 +819,7 @@ func validateContainerCreateRequest(request ContainerCreateRequest) error {
 	if request.CPUWeight != 0 && (request.CPUWeight < 10 || request.CPUWeight > 1000) {
 		addError("cpuWeight", "CPU权重必须在10到1000之间，0表示不设置")
 	}
-	if request.CPULimit < 0 || request.CPULimit > 256 {
+	if math.IsNaN(request.CPULimit) || math.IsInf(request.CPULimit, 0) || request.CPULimit < 0 || request.CPULimit > 256 {
 		addError("cpuLimit", "CPU限制必须在0到256之间，0表示不设置")
 	}
 	if request.MemoryLimitMB < 0 || request.MemoryLimitMB > 1024*1024 {
@@ -3607,6 +3608,17 @@ func sanitizeInspect(item map[string]any) map[string]any {
 	if config, ok := result["Config"].(map[string]any); ok {
 		delete(config, "Env")
 		result["Config"] = config
+	}
+	// HostConfig contains privileged paths and potentially sensitive runtime
+	// options. Expose only the resource limits needed by the detail page.
+	if host, ok := item["HostConfig"].(map[string]any); ok {
+		limits := make(map[string]any)
+		for _, key := range []string{"Memory", "MemorySwap", "MemoryReservation", "NanoCpus", "CpuShares", "CpuQuota", "CpuPeriod", "PidsLimit"} {
+			if value, exists := host[key]; exists {
+				limits[key] = value
+			}
+		}
+		result["HostConfig"] = limits
 	}
 	return result
 }

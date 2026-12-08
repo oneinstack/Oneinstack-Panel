@@ -282,6 +282,7 @@ func (m *Manager) submit(request Request, requestedBy int64) (*models.WebsiteTas
 			return nil, errors.New("此快照记录了根目录缺失，不含网站文件；不能按整站备份恢复，请下载配置快照并先恢复网站文件")
 		}
 		if err == nil {
+			request.BackupID = sourceBackup.ID
 			request.WebsiteID = sourceBackup.WebsiteID
 			request.DatabaseID = sourceBackup.DatabaseID
 			if request.ConfirmName != sourceBackup.WebsiteName {

@@ -294,7 +294,16 @@ func (s *Service) EnsureWebsitePort(
 	if err != nil {
 		return 0, false, err
 	}
-	if err := s.rejectRuleCollision(ctx, normalized, 0); err != nil {
+	// Only the confirmed inactive UFW backend may be excluded here. Keep
+	// unknown/empty backends and all deny/forward checks conservative. Ordinary
+	// firewall CRUD keeps its existing collision semantics.
+	var inactiveBackends []string
+	if state.Name == BackendFirewalld {
+		if output, statusErr := s.runner.Run(ctx, "ufw", "status"); statusErr == nil && strings.Contains(string(output), "Status: inactive") {
+			inactiveBackends = []string{BackendUFW}
+		}
+	}
+	if err := s.rejectRuleCollision(ctx, normalized, 0, inactiveBackends...); err != nil {
 		return 0, false, err
 	}
 	if err := s.addLocked(ctx, rule); err != nil {

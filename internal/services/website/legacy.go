@@ -95,6 +95,22 @@ func legacyWebServerCandidates() []webServerCandidate {
 }
 
 func legacyWebServer(server WebServerInfo) (*legacyoneinstack.Component, error) {
+	// Old script imports can outlive a subsequent managed installation. The
+	// actual namespaced unit and its exact executable take precedence over
+	// such rows, but never reinterpret existing adopted sites as templates.
+	if server.ServiceName != "" && server.ServiceName == webServiceName(server.Component) && app.DB() != nil {
+		var adopted int64
+		if err := app.DB().Model(&models.Website{}).Where("engine = ? AND origin = ?", server.Component, legacyoneinstack.Origin).Count(&adopted).Error; err != nil {
+			return nil, err
+		}
+		if adopted == 0 {
+			values, err := systemctlShowProperties(server.ServiceName+".service", "LoadState", "ExecStart")
+			if err == nil && values["LoadState"] == "loaded" &&
+				canonicalPath(parseSystemdExecStartBinary(values["ExecStart"])) == canonicalPath(server.BinaryPath) {
+				return nil, nil
+			}
+		}
+	}
 	row, err := legacyoneinstack.Installed(app.DB(), server.Component)
 	if err != nil || row == nil {
 		return nil, err

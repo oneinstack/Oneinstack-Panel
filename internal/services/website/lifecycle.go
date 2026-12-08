@@ -335,12 +335,13 @@ func trafficFileIdentity(info os.FileInfo) string {
 }
 
 type LifecycleManager struct {
-	service  *Service
-	interval time.Duration
-	mu       sync.Mutex
-	cancel   context.CancelFunc
-	done     chan struct{}
-	alerted  map[int64]string
+	service        *Service
+	refreshRuntime bool
+	interval       time.Duration
+	mu             sync.Mutex
+	cancel         context.CancelFunc
+	done           chan struct{}
+	alerted        map[int64]string
 }
 
 func NewLifecycleManager(service *Service, interval time.Duration) (*LifecycleManager, error) {
@@ -357,11 +358,16 @@ func NewLifecycleManager(service *Service, interval time.Duration) (*LifecycleMa
 }
 
 func NewDefaultLifecycleManager(interval time.Duration) (*LifecycleManager, error) {
+	if interval <= 0 {
+		return nil, errors.New("website lifecycle interval must be positive")
+	}
 	service, err := defaultService()
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrWebServerUnavailable) {
 		return nil, err
 	}
-	return NewLifecycleManager(service, interval)
+	// Stay alive while the Web runtime is absent or being repaired. The next
+	// tick re-discovers the runtime after an explicit import/install task.
+	return &LifecycleManager{service: service, refreshRuntime: true, interval: interval, alerted: make(map[int64]string)}, nil
 }
 
 func (manager *LifecycleManager) Start() {
@@ -392,6 +398,13 @@ func (manager *LifecycleManager) run(ctx context.Context, done chan struct{}) {
 }
 
 func (manager *LifecycleManager) runOnce(ctx context.Context) error {
+	if manager.refreshRuntime {
+		service, err := defaultService()
+		if err != nil {
+			return err
+		}
+		manager.service = service
+	}
 	trafficErr := manager.service.collectTraffic()
 	expirationErr := manager.service.disableExpired(ctx, time.Now())
 	_, restoreErr := manager.service.RestoreMissingManagedConfigs(ctx)

@@ -5,14 +5,65 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"oneinstack/internal/models"
+	"oneinstack/internal/services/componentstate"
 
 	"gorm.io/gorm"
 )
 
-const MigrationUnavailableNotice = "Panel 暂不支持将脚本接管的组件迁移为受管组件。升级、卸载和模板配置不可用。"
+const MigrationUnavailableNotice = "脚本接管组件可控制已验证的服务，并通过卸载预览保留数据卸载；升级和模板配置需先迁移为受管组件。"
+
+// ScanInstalled also verifies previously adopted custom paths and records
+// disappeared executables for the explicit metadata import task to reconcile.
+func ScanInstalled(ctx context.Context, db *gorm.DB, sourceDir string) (*Report, error) {
+	report, err := Scan(ctx, sourceDir)
+	if err != nil || db == nil {
+		return report, err
+	}
+	var rows []models.Software
+	if err := db.Where("installed = ? AND origin = ?", true, Origin).Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	found := map[string]bool{}
+	for _, c := range report.Components {
+		found[c.ID] = true
+	}
+	for _, row := range rows {
+		if found[row.Component] {
+			continue
+		}
+		c, err := DecodeComponent(row.LegacyMetadata)
+		if err != nil {
+			continue
+		}
+		if ComponentMissing(c) {
+			report.MissingComponents = append(report.MissingComponents, row.Id)
+			continue
+		}
+		c, err = RefreshComponent(ctx, c)
+		if err != nil {
+			continue
+		}
+		report.Components = append(report.Components, c)
+		found[c.ID] = true
+		if c.VhostDir != "" {
+			report.scanSites(c)
+		}
+	}
+	sort.Slice(report.Components, func(i, j int) bool { return report.Components[i].ID < report.Components[j].ID })
+	encoded, _ := json.Marshal(struct {
+		Revision   string
+		Components []Component
+		Sites      []Site
+		Missing    []int
+	}{report.Revision, report.Components, report.Sites, report.MissingComponents})
+	report.Revision = digest(encoded)
+	return report, ctx.Err()
+}
 
 type MigrationUnavailableError struct {
 	Component string
@@ -56,6 +107,19 @@ func Import(ctx context.Context, db *gorm.DB, report *Report, taskID string) err
 		if busy > 0 {
 			return errors.New("COMPONENT_BUSY: wait for active component tasks before importing")
 		}
+		for _, id := range report.MissingComponents {
+			var row models.Software
+			if err := tx.Where("id = ? AND installed = ? AND origin = ?", id, true, Origin).First(&row).Error; err != nil {
+				return err
+			}
+			c, err := DecodeComponent(row.LegacyMetadata)
+			if err != nil || !ComponentMissing(c) {
+				return errors.New("CONFIG_REVISION_CONFLICT: disappeared component changed; scan again")
+			}
+			if err := tx.Model(&row).Updates(map[string]any{"installed": false, "install_version": "", "http_port": "", "service_name": "", "is_update": false, "status": models.Soft_Status_Default}).Error; err != nil {
+				return err
+			}
+		}
 		if tx.Migrator().HasTable(&models.WebsiteTask{}) {
 			if err := tx.Model(&models.WebsiteTask{}).Where("status IN ?", []string{"queued", "running", "canceling"}).Count(&busy).Error; err != nil {
 				return err
@@ -66,7 +130,7 @@ func Import(ctx context.Context, db *gorm.DB, report *Report, taskID string) err
 		}
 		for _, c := range report.Components {
 			var existing models.Software
-			err := tx.Where("installed = ? AND (`key` = ? OR component = ?)", true, c.Key, c.ID).Order("id DESC").First(&existing).Error
+			err := tx.Where("installed = ? AND (`key` = ? OR component = ?)", true, c.Key, c.ID).Order("install_time DESC, id DESC").First(&existing).Error
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
@@ -183,6 +247,52 @@ func ProtectMutation(db *gorm.DB, value string) error {
 	}
 	if row != nil {
 		return MigrationUnavailableError{Component: row.Component}
+	}
+	return nil
+}
+
+// A script-adopted default PHP must not block a separate managed slot.
+// Maintenance still requires an exact, already installed managed version.
+func ProtectMutationVersion(db *gorm.DB, value, version string) error {
+	if strings.EqualFold(strings.TrimSpace(value), "php") && strings.TrimSpace(version) != "" && db != nil {
+		var row models.Software
+		err := db.Where("installed = ? AND `key` = ? AND (install_version = ? OR ((install_version = '' OR install_version IS NULL) AND version = ?))", true, "php", version, version).
+			Order("install_time DESC, id DESC").First(&row).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err == nil && row.Origin != Origin {
+			return nil
+		}
+	}
+	return ProtectMutation(db, value)
+}
+
+func ProtectInstallation(db *gorm.DB, value, version string, parameters map[string]string) error {
+	if !strings.EqualFold(strings.TrimSpace(value), "php") || parameters["parallel-runtime"] != "true" {
+		return ProtectMutation(db, value)
+	}
+	// Version-line requests are resolved to an exact catalog version later;
+	// this conversion only identifies the isolated directory being protected.
+	if len(strings.Split(version, ".")) == 2 {
+		version += ".0"
+	}
+	slot := componentstate.PHPRuntimeSlot(version, parameters)
+	if slot == "invalid" || slot == "default" {
+		return ProtectMutation(db, value)
+	}
+	if db == nil {
+		return nil
+	}
+	var rows []models.Software
+	if err := db.Where("installed = ? AND origin = ? AND (`key` = ? OR component = ? OR component LIKE ?)", true, Origin, "php", "php", "php-%").Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		c, err := DecodeComponent(row.LegacyMetadata)
+		if err != nil || c.InstallDir == "/usr/local/php-"+slot || c.Service == "php-fpm-"+slot {
+			return MigrationUnavailableError{Component: row.Component}
+		}
 	}
 	return nil
 }

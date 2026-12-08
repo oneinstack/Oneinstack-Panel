@@ -709,7 +709,10 @@ func (installer *Installer) getUninstallScript(
 	if params == nil {
 		return nil, nil, errors.New("uninstall parameters are required")
 	}
-	if err := legacyoneinstack.ProtectMutation(app.DB(), params.Name); err != nil {
+	if info, installParams, handled, err := legacyUninstallScript(ctx, params); handled || err != nil {
+		return info, installParams, err
+	}
+	if err := legacyoneinstack.ProtectMutationVersion(app.DB(), params.Name, params.Version); err != nil {
 		return nil, nil, err
 	}
 	componentName, softwareKey, err := componentForRemove(params.Name)

@@ -18,10 +18,11 @@ type ResetPasswordRequest struct {
 }
 
 type AccessCreateUserRequest struct {
-	Username  string   `json:"username"`
-	Password  string   `json:"password"`
-	RoleCodes []string `json:"roleCodes"`
-	IsAdmin   bool     `json:"isAdmin"`
+	Username           string   `json:"username"`
+	Password           string   `json:"password"`
+	RoleCodes          []string `json:"roleCodes"`
+	IsAdmin            bool     `json:"isAdmin"`
+	MustChangePassword *bool    `json:"mustChangePassword"`
 }
 
 type AccessAssignRolesRequest struct {

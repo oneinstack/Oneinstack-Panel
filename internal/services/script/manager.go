@@ -1693,7 +1693,7 @@ func persistManagedOwnership(info *ScriptInfo, params *input.InstallParams, runt
 }
 
 func removeManagedOwnership(info *ScriptInfo) error {
-	if info == nil {
+	if info == nil || info.Source == models.SoftwareOriginOneinstackScript {
 		return nil
 	}
 	stateRoot := "/var/lib/oneinstack/components"

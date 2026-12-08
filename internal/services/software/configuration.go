@@ -789,7 +789,7 @@ func (installer *Installer) inspectServiceConfiguration(
 	component string,
 	version string,
 ) (ComponentConfiguration, error) {
-	if err := legacyoneinstack.ProtectMutation(app.DB(), component); err != nil {
+	if err := legacyoneinstack.ProtectMutationVersion(app.DB(), component, version); err != nil {
 		return ComponentConfiguration{}, err
 	}
 	definition, err := componentConfigurationDefinition(component)
@@ -1063,7 +1063,7 @@ func (installer *Installer) ApplyServiceConfigurationTask(
 	logPath string,
 	observer script.ExecutionObserver,
 ) (string, error) {
-	if err := legacyoneinstack.ProtectMutation(app.DB(), component); err != nil {
+	if err := legacyoneinstack.ProtectMutationVersion(app.DB(), component, version); err != nil {
 		return "", err
 	}
 	definition, err := componentConfigurationDefinition(component)

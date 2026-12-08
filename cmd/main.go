@@ -640,6 +640,13 @@ func startServer() error {
 	}()
 
 	websiteTaskManager, err := websiteHandler.DefaultWebsiteTaskManager()
+	defer func() {
+		stopContext, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if stopErr := websiteHandler.StopWebsiteTaskManager(stopContext); stopErr != nil {
+			log.Printf("stop website task manager: %v", stopErr)
+		}
+	}()
 	if err != nil {
 		if !errors.Is(err, websiteService.ErrNginxUnavailable) {
 			return fmt.Errorf("initialize website task manager: %w", err)
@@ -660,13 +667,6 @@ func startServer() error {
 			defer cancel()
 			if stopErr := websiteBackupCleaner.Stop(stopContext); stopErr != nil {
 				log.Printf("stop website backup cleaner: %v", stopErr)
-			}
-		}()
-		defer func() {
-			stopContext, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if stopErr := websiteTaskManager.Stop(stopContext); stopErr != nil {
-				log.Printf("stop website task manager: %v", stopErr)
 			}
 		}()
 	}

@@ -56,12 +56,18 @@ func resolveWebsiteService(prepareLayout bool) (*Service, error) {
 		return nil, err
 	}
 	if legacy == nil && filepath.Clean(server.SiteConfigDir) == filepath.Join(server.ConfigRoot, "vhost") {
+		entries, readErr := os.ReadDir(server.SiteConfigDir)
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: cannot inspect the original vhost directory", ErrWebServerUnavailable)
+		}
 		var managed models.Software
 		result := app.DB().Where("installed = ? AND component = ?", true, server.Component).Order("install_time DESC").First(&managed)
-		if errors.Is(result.Error, gorm.ErrRecordNotFound) || (result.Error == nil && managed.InstalledPackageVersion == "") {
+		// An empty conventional directory is only installation scaffolding;
+		// there are no external site configurations to adopt or overwrite.
+		if len(entries) > 0 && (errors.Is(result.Error, gorm.ErrRecordNotFound) || (result.Error == nil && managed.InstalledPackageVersion == "")) {
 			return nil, fmt.Errorf("%w: 检测到原有 OneinStack 站点目录，自动接管尚未完成；请查看接管任务后刷新，原配置保持不变", ErrWebServerUnavailable)
 		}
-		if result.Error != nil {
+		if result.Error != nil && !errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			return nil, result.Error
 		}
 	}
@@ -89,6 +95,7 @@ func resolveWebsiteService(prepareLayout bool) (*Service, error) {
 			Engine:         server.Component,
 			ServiceName:    server.ServiceName,
 			MainConfigPath: server.MainConfigPath,
+			RuntimePrefix:  server.Prefix,
 			Runner:         OSCommandRunner{},
 		},
 		ConfigManager: newWebServerConfigManager(server),
@@ -425,6 +432,12 @@ func DefaultService() (*Service, error) {
 	return defaultService()
 }
 
+// InspectDefaultService resolves the current runtime without preparing
+// directories or modifying include directives on a read request.
+func InspectDefaultService() (*Service, error) {
+	return resolveWebsiteService(false)
+}
+
 func (service *Service) Get(id int64) (*models.Website, error) {
 	if err := service.validate(); err != nil {
 		return nil, err
@@ -580,6 +593,7 @@ func (service *Service) publisherForSite(site *models.Website) (*Publisher, erro
 	}
 	currentEngine, _ := normalizeWebsiteEngine(service.Publisher.Engine)
 	if currentEngine != engine {
+		publisher.RuntimePrefix = ""
 		if site.Origin == legacyoneinstack.Origin {
 			row, err := legacyoneinstack.Installed(service.DB, engine)
 			if err != nil {
@@ -728,6 +742,13 @@ func (service *Service) RestoreSnapshot(ctx context.Context, snapshot *models.We
 		return err
 	default:
 		copy := *snapshot
+		// Restoring content must not reverse a completed Web engine switch.
+		// The current site's verified owner remains authoritative; archived
+		// configuration/settings still go through that engine's renderer.
+		if err := service.ensureWebsiteOwnerActive(&existing); err != nil {
+			return err
+		}
+		copy.Engine = existing.Engine
 		return service.Update(ctx, &copy)
 	}
 }
@@ -1087,6 +1108,13 @@ func (service *Service) Update(ctx context.Context, param *models.Website) error
 		return publishErr
 	}
 	transactionErr := service.DB.Transaction(func(tx *gorm.DB) error {
+		var current models.Website
+		if err := tx.Select("id", "engine").First(&current, existing.ID).Error; err != nil {
+			return err
+		}
+		if current.Engine != existing.Engine {
+			return ErrWebsiteConflict
+		}
 		var duplicate int64
 		if err := tx.Model(&models.Website{}).
 			Where("id <> ? AND (name = ? OR domain = ?)", existing.ID, prepared.model.Name, prepared.model.Domain).

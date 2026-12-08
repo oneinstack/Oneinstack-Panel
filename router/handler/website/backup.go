@@ -3,6 +3,7 @@ package website
 import (
 	"context"
 	"errors"
+	"fmt"
 	"mime"
 	"net/http"
 	"os"
@@ -10,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"oneinstack/app"
 	"oneinstack/core"
+	"oneinstack/internal/models"
 	auditservice "oneinstack/internal/services/audit"
 	"oneinstack/internal/services/storage"
 	websiteService "oneinstack/internal/services/website"
@@ -28,6 +31,7 @@ var (
 	websiteTaskManagerMu sync.Mutex
 	websiteTaskManagerDB *gorm.DB
 	websiteTaskManager   *websitetask.Manager
+	websiteTaskRuntime   string
 )
 
 func init() {
@@ -41,11 +45,39 @@ func getWebsiteTaskManager() (*websitetask.Manager, error) {
 	if database == nil {
 		return nil, errors.New("database is not initialized")
 	}
-	if websiteTaskManager == nil || websiteTaskManagerDB != database {
-		service, err := websiteService.DefaultService()
+	service, err := websiteService.InspectDefaultService()
+	if err != nil {
+		return nil, err
+	}
+	runtime := strings.Join([]string{service.Publisher.Engine, service.Publisher.NginxBinary,
+		service.Publisher.MainConfigPath, service.Publisher.ConfigDir, service.Publisher.ServiceName,
+		service.Publisher.RuntimePrefix, service.WebRoot, service.LogRoot}, "\n")
+	if websiteTaskManager == nil || websiteTaskManagerDB != database || websiteTaskRuntime != runtime {
+		var changing int64
+		if err := database.Model(&models.RuntimeGroupOperationLock{}).Where("runtime_group = ?", "web-server").Count(&changing).Error; err != nil {
+			return nil, err
+		}
+		if changing > 0 {
+			return nil, fmt.Errorf("%w: %w: Web runtime change is in progress; retry when its task finishes", websiteService.ErrWebServerUnavailable, websiteService.ErrWebsiteConflict)
+		}
+	}
+	if websiteTaskManager != nil && websiteTaskManagerDB == database && websiteTaskRuntime != runtime {
+		var active int64
+		if err := database.Model(&models.WebsiteTask{}).Where("status IN ?", models.ActiveWebsiteTaskStatuses()).Count(&active).Error; err != nil {
+			return nil, err
+		}
+		if active > 0 {
+			return nil, fmt.Errorf("%w: %w: wait for website tasks before changing the Web runtime", websiteService.ErrWebServerUnavailable, websiteService.ErrWebsiteConflict)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := websiteTaskManager.Stop(ctx)
+		cancel()
 		if err != nil {
 			return nil, err
 		}
+		websiteTaskManager = nil
+	}
+	if websiteTaskManager == nil || websiteTaskManagerDB != database {
 		backupRoot := strings.TrimSpace(os.Getenv("ONEINSTACK_WEBSITE_BACKUP_DIR"))
 		if backupRoot == "" {
 			backupRoot = filepath.Join(app.GetBasePath(), "backups", "website")
@@ -65,6 +97,7 @@ func getWebsiteTaskManager() (*websitetask.Manager, error) {
 			app.ONE_CONFIG.System.FileMinFreeBytes,
 		)
 		websiteTaskManagerDB = database
+		websiteTaskRuntime = runtime
 	}
 	if err := websiteTaskManager.Start(); err != nil {
 		return nil, err
@@ -324,6 +357,12 @@ func DeleteWebsiteBackup(c *gin.Context) {
 func websiteManagerForRequest(c *gin.Context) (*websitetask.Manager, bool) {
 	manager, err := getWebsiteTaskManager()
 	if err != nil {
+		if errors.Is(err, websiteService.ErrWebServerUnavailable) || errors.Is(err, websiteService.ErrWebsiteConflict) {
+			appErr := core.NewErrorWithDetail(core.ErrTaskServiceUnavailable, "网站运行时暂不可管理", "请等待 Web 组件任务完成；若仍不可用，请在软件商店刷新发现并确认服务归属，原网站配置保持不变。")
+			appErr.StableCode = "WEB_RUNTIME_UNAVAILABLE"
+			core.HandleErrorWithStatus(c, http.StatusServiceUnavailable, appErr)
+			return nil, false
+		}
 		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "网站任务服务不可用"))
 		return nil, false
 	}

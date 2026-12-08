@@ -100,6 +100,10 @@ func GetCronLogList(c *gin.Context) {
 func AddCron(c *gin.Context) {
 	var param input.AddCronParam
 	if err := c.ShouldBindJSON(&param); err != nil {
+		if strings.HasPrefix(err.Error(), "schedule:") {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "schedule 必须为 Cron 表达式字符串或字符串数组", "schedule"))
+			return
+		}
 		appErr := core.WrapError(err, core.ErrBadRequest, "创建计划任务参数格式不正确")
 		core.HandleError(c, appErr)
 		return
@@ -162,6 +166,10 @@ func AddCron(c *gin.Context) {
 func UpdateCron(c *gin.Context) {
 	var param input.AddCronParam
 	if err := c.ShouldBindJSON(&param); err != nil {
+		if strings.HasPrefix(err.Error(), "schedule:") {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "schedule 必须为 Cron 表达式字符串或字符串数组", "schedule"))
+			return
+		}
 		appErr := core.WrapError(err, core.ErrBadRequest, "更新计划任务参数格式不正确")
 		core.HandleError(c, appErr)
 		return

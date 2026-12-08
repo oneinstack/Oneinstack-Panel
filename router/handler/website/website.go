@@ -147,9 +147,26 @@ func Update(c *gin.Context) {
 
 func Delete(c *gin.Context) {
 	var request input.WebsiteDeleteParam
-	if err := c.ShouldBindJSON(&request); err != nil {
-		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "网站删除参数格式不正确"))
-		return
+	if c.Request.Body != nil && c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&request); err != nil {
+			core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "网站删除参数格式不正确"))
+			return
+		}
+	}
+	if value := c.Param("id"); value != "" {
+		id, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || id <= 0 || (request.ID != 0 && request.ID != id) {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "网站 id 无效或与请求体冲突", "id"))
+			return
+		}
+		request.ID = id
+	}
+	if value, exists := c.GetQuery("confirmName"); exists {
+		if request.ConfirmName != "" && request.ConfirmName != value {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "body 与 query 的网站确认名称冲突", "confirmName"))
+			return
+		}
+		request.ConfirmName = value
 	}
 	if request.ID <= 0 || request.ConfirmName == "" {
 		core.HandleError(c, core.NewError(core.ErrBadRequest, "请输入网站名称确认删除"))
@@ -178,10 +195,8 @@ func Delete(c *gin.Context) {
 		}))
 		return
 	}
-	manager, err := DefaultWebsiteTaskManager()
-	if err != nil {
-		appErr := core.WrapError(err, core.ErrInternalError, "网站任务服务不可用")
-		core.HandleError(c, appErr)
+	manager, ok := websiteManagerForRequest(c)
+	if !ok {
 		return
 	}
 	userID, _ := middleware.AuthenticatedUserID(c)

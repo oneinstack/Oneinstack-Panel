@@ -331,8 +331,8 @@ func (m *Manager) SubmitUninstallWithResolvedPackage(
 		return nil, err
 	}
 	if key == "php" {
-		if owners := activeRuntimeGroupOwners(context.Background(), "web-server", ""); len(owners) > 0 {
-			return nil, &RuntimeDependencyBusyError{OwnerService: owners[0].ServiceName}
+		if err := m.phpRuntimeDependency(context.Background(), version); err != nil {
+			return nil, err
 		}
 	}
 	return m.submit(InstallRequest{
@@ -408,9 +408,8 @@ func (m *Manager) submitServiceAction(component, action string, switchRequested 
 		return nil, err
 	}
 	if resolvedComponent == "php" && action == "stop" {
-		owners := activeRuntimeGroupOwners(context.Background(), "web-server", "")
-		if len(owners) > 0 {
-			return nil, &RuntimeDependencyBusyError{OwnerService: owners[0].ServiceName}
+		if err := m.phpRuntimeDependency(context.Background(), version); err != nil {
+			return nil, err
 		}
 	}
 	return m.submit(InstallRequest{
@@ -577,8 +576,20 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 		return nil, errors.New("Redis migration requires a confirmed revision and a pinned package")
 	}
 	if request.Operation != "adopt" && request.Operation != "redis_migrate" && request.Operation != "nginx_migrate" && !isServiceOperation(request.Operation) {
-		if err := legacyoneinstack.ProtectMutation(m.db, request.Key); err != nil {
-			return nil, err
+		var protectionErr error
+		if request.Operation == "install" {
+			protectionErr = legacyoneinstack.ProtectInstallation(m.db, request.Key, request.Version, request.Parameters)
+		} else if request.Operation == "uninstall" {
+			plan, err := legacyoneinstack.PlanUninstall(context.Background(), m.db, request.Key, request.Version, uninstallDataPolicy(request.Parameters))
+			protectionErr = err
+			if plan != nil && (request.Parameters["external-revision"] == "" || request.Parameters["external-revision"] != plan.Revision) {
+				protectionErr = errors.New("CONFIG_REVISION_CONFLICT: 接管组件卸载需要重新预览并确认")
+			}
+		} else {
+			protectionErr = legacyoneinstack.ProtectMutationVersion(m.db, request.Key, request.Version)
+		}
+		if protectionErr != nil {
+			return nil, protectionErr
 		}
 	}
 	if requestedBy <= 0 {
@@ -1206,7 +1217,11 @@ func (m *Manager) run(item queuedTask) {
 		return
 	}
 	defer m.releaseComponentLock(task.Component, task.ID)
-	if runtimeGroup := m.runtimeGroupForComponent(task.Component); runtimeGroup != "" {
+	runtimeGroup := m.runtimeGroupForComponent(task.Component)
+	if task.Operation == "adopt" && item.request.Parameters["web-runtime-revision"] != "" {
+		runtimeGroup = "web-server"
+	}
+	if runtimeGroup != "" {
 		if err := m.acquireRuntimeGroupLock(&task, runtimeGroup); err != nil {
 			code := "RUNTIME_GROUP_LOCK_FAILED"
 			if errors.Is(err, errRuntimeGroupBusy) {
@@ -1228,6 +1243,13 @@ func (m *Manager) run(item queuedTask) {
 				_ = reporter.finish(models.SoftwareTaskStatusFailed, "RUNTIME_GROUP_BUSY", fmt.Sprintf("%s is already active", owners[0].ServiceName))
 				return
 			}
+		}
+	}
+
+	if task.Component == "php" && (task.Operation == "stop" || task.Operation == "uninstall") {
+		if err := m.phpRuntimeDependency(ctx, task.RequestedVersion); err != nil {
+			_ = newReporter(m, task.ID).finish(models.SoftwareTaskStatusFailed, "RUNTIME_DEPENDENCY_BUSY", err.Error())
+			return
 		}
 	}
 
@@ -1271,12 +1293,32 @@ func (m *Manager) run(item queuedTask) {
 	stopHeartbeat()
 	if err == nil {
 		finalMessage := operationSuccessMessage(task.Operation)
+		if task.Operation == "adopt" && item.request.Parameters["web-runtime-revision"] != "" {
+			finalMessage = "网站运行时发现与归属修复完成"
+			if item.request.Parameters["web-action"] == "log-rotation" {
+				finalMessage = "网站日志轮转配置已验证并保存"
+			}
+		}
 		if phaseErr := reporter.setPhase("finalizing", intPointer(0), "正在保存任务状态", "task_finalizing"); phaseErr != nil {
 			fmt.Printf("Set software task %s finalizing phase failed: %v\n", task.ID, phaseErr)
 		}
 		if finishErr := reporter.finish(models.SoftwareTaskStatusSucceeded, "", finalMessage); finishErr != nil {
 			fmt.Printf("Finalize software task %s failed after retries: %v\n", task.ID, finishErr)
 		}
+		return
+	}
+	if isStateRepairRequired(err) {
+		_ = reporter.finishWithRecovery(
+			models.SoftwareTaskStatusFailed,
+			"STATE_REPAIR_REQUIRED",
+			"主机上的组件已完成校验，但 Panel 状态保存失败；未执行普通失败回滚",
+			"state_repair_required",
+			"请先核对主机运行版本、进程和 socket，再重试 Panel 状态修复；不会重新迁移外部服务",
+		)
+		return
+	}
+	if classifyExecutionErrorCode(err) == "RECOVERY_REQUIRED" {
+		_ = reporter.finishWithRecovery(models.SoftwareTaskStatusFailed, "RECOVERY_REQUIRED", safeMessageForErrorCode("RECOVERY_REQUIRED"), "recovery_required", "自动恢复未完整完成；请核对任务保留的回滚副本和实际服务状态后继续")
 		return
 	}
 	if errors.Is(err, context.Canceled) || m.isCancelRequested(task.ID) {
@@ -1292,16 +1334,6 @@ func (m *Manager) run(item queuedTask) {
 		}
 		cancelMessage := operationLabel(task.Operation) + "任务已取消"
 		_ = reporter.finish(models.SoftwareTaskStatusCanceled, "ACTION_CANCELED", cancelMessage)
-		return
-	}
-	if isStateRepairRequired(err) {
-		_ = reporter.finishWithRecovery(
-			models.SoftwareTaskStatusFailed,
-			"STATE_REPAIR_REQUIRED",
-			"主机上的组件已完成校验，但 Panel 状态保存失败；未执行普通失败回滚",
-			"state_repair_required",
-			"请先核对主机运行版本、进程和 socket，再重试 Panel 状态修复；不会重新迁移外部服务",
-		)
 		return
 	}
 	code := classifyExecutionError(err)
@@ -2113,6 +2145,24 @@ func stableExecutionErrorCode(code string) string {
 
 func safeMessageForErrorCode(code string) string {
 	switch strings.TrimSpace(code) {
+	case "WEB_CONFIG_TARGET_CONFLICT":
+		return "目标引擎存在不同配置或迁移源缺失，原配置已保留；请先核对迁移备份和同名配置"
+	case "WEB_CONFIG_MANUAL_MIGRATION_REQUIRED":
+		return "原配置包含无法自动转换的手写内容，请先按目标引擎完成显式配置迁移；原站点记录和配置已保留"
+	case "LOG_ROTATION_UNSUPPORTED":
+		return "日志轮转配置需要 Linux root 面板及已验证的 Nginx、OpenResty 或 Tengine 服务"
+	case "LOG_ROTATION_UNAVAILABLE":
+		return "日志轮转依赖未就绪，请安装系统 logrotate 包并检查 /etc/logrotate.conf 与 systemctl 后重试"
+	case "LOG_ROTATION_UNVERIFIED_SERVICE":
+		return "当前 Web 服务身份尚未确认，请先刷新发现并修复对应的服务单元"
+	case "LOG_ROTATION_UNTRUSTED_PATH", "LOG_ROTATION_UNSAFE_LOG_ROOT":
+		return "日志或轮转配置路径不符合安全要求，请检查路径、所有者、权限与符号链接；现有管理员配置未覆盖"
+	case "LOG_ROTATION_CONFIG_CONFLICT":
+		return "日志轮转目标文件由管理员维护，面板未覆盖；请先检查现有规则"
+	case "LOG_ROTATION_CONFIG_CHANGED":
+		return "校验期间日志轮转规则被其他操作修改，请检查当前规则后重试，面板未继续覆盖"
+	case "LOG_ROTATION_CONFIG_INVALID":
+		return "主机 logrotate 配置存在错误或重复规则，本次变更已回滚；请检查现有日志轮转规则后重试"
 	case "RUNTIME_GROUP_BUSY":
 		return "运行组操作锁已被占用，请等待相关任务结束后重试；若持续占用，请核对任务和锁记录，勿直接删除锁"
 	case "RUNTIME_GROUP_LOCK_FAILED":

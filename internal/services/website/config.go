@@ -98,6 +98,7 @@ type siteTemplateData struct {
 	DenyLocations     string
 	ServerDirectives  string
 	ExtraLocations    string
+	RootProxy         bool
 	AccessLogEnabled  bool
 	ErrorLogEnabled   bool
 }
@@ -135,7 +136,7 @@ var siteTemplates = template.Must(template.New("nginx-sites").Parse(`
     error_log /dev/null crit;
 {{end}}
 {{end}}
-{{define "php-content"}}
+{{define "php-content"}}{{if not .RootProxy}}
     root {{.RootDir}};
     index {{.DefaultDocuments}};
     autoindex {{.AutoIndex}};
@@ -156,8 +157,8 @@ var siteTemplates = template.Must(template.New("nginx-sites").Parse(`
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
     }
-{{end}}
-{{define "proxy-content"}}
+{{end}}{{end}}
+{{define "proxy-content"}}{{if not .RootProxy}}
     error_page 502 =502 @oneinstack_upstream_unavailable;
     location @oneinstack_upstream_unavailable {
         internal;
@@ -174,8 +175,8 @@ var siteTemplates = template.Must(template.New("nginx-sites").Parse(`
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
     }
-{{end}}
-{{define "static-content"}}
+{{end}}{{end}}
+{{define "static-content"}}{{if not .RootProxy}}
     root {{.RootDir}};
     index {{.DefaultDocuments}};
     autoindex {{.AutoIndex}};
@@ -187,7 +188,7 @@ var siteTemplates = template.Must(template.New("nginx-sites").Parse(`
         try_files $uri $uri/ =404;
 {{end}}
     }
-{{end}}
+{{end}}{{end}}
 {{define "php"}}# Managed by OneinStack Panel - {{.Name}}
 server {
     listen {{.ListenPort}};
@@ -458,6 +459,7 @@ func prepareWebsiteWithTLSAndSettings(
 		DenyLocations:     runtimeSettings.DenyLocations,
 		ServerDirectives:  runtimeSettings.ServerDirectives,
 		ExtraLocations:    runtimeSettings.ExtraLocations,
+		RootProxy:         runtimeSettings.RootProxy,
 		AccessLogEnabled:  runtimeSettings.AccessLogEnabled,
 		ErrorLogEnabled:   runtimeSettings.ErrorLogEnabled,
 	}
@@ -987,12 +989,14 @@ type Publisher struct {
 	Engine               string
 	ServiceName          string
 	MainConfigPath       string
+	RuntimePrefix        string
 	CaddyLogPath         string
 	Runner               CommandRunner
 	preserveFileMetadata bool
 	restoredFileMetadata map[string]configSnapshot
 	requireMissingConfig bool
 	repairManagedLayout  bool
+	layoutLockHeld       bool
 }
 
 type configSnapshot struct {
@@ -1040,7 +1044,7 @@ func (p *Publisher) Publish(ctx context.Context, changes map[string]*string) (*P
 		return nil, errors.New("Web server publisher is not configured")
 	}
 	// Legacy callers already hold this lock and keep their layout untouched.
-	if p.managesNginxLayout() {
+	if p.managesNginxLayout() && !p.layoutLockHeld {
 		webServerConfigMu.Lock()
 		defer webServerConfigMu.Unlock()
 	}
@@ -1186,7 +1190,7 @@ func (publication *Publication) Rollback(ctx context.Context) error {
 		return nil
 	}
 	publication.once.Do(func() {
-		if publication.publisher != nil && publication.publisher.managesNginxLayout() {
+		if publication.publisher != nil && publication.publisher.managesNginxLayout() && !publication.publisher.layoutLockHeld {
 			webServerConfigMu.Lock()
 			defer webServerConfigMu.Unlock()
 		}
@@ -1591,6 +1595,9 @@ func (p *Publisher) runNginx(ctx context.Context, args ...string) error {
 	if strings.TrimSpace(p.MainConfigPath) != "" {
 		args = append([]string{"-c", p.MainConfigPath}, args...)
 	}
+	if p.RuntimePrefix != "" {
+		args = append([]string{"-p", strings.TrimRight(p.RuntimePrefix, "/") + "/"}, args...)
+	}
 	output, err := p.Runner.Run(ctx, p.NginxBinary, args...)
 	return commandErrorForContext(ctx, output, err)
 }
@@ -1620,6 +1627,9 @@ func (p *Publisher) runEngine(ctx context.Context, operation string) error {
 
 func validateNginxPublisher(ctx context.Context, publisher *Publisher) error {
 	args := []string{"-t"}
+	if publisher.RuntimePrefix != "" {
+		args = append(args, "-p", strings.TrimRight(publisher.RuntimePrefix, "/")+"/")
+	}
 	if strings.TrimSpace(publisher.MainConfigPath) != "" {
 		args = append(args, "-c", publisher.MainConfigPath)
 	}
