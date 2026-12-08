@@ -170,7 +170,14 @@ func getTaskManager() (*softwaretask.Manager, error) {
 						logPath,
 						reporter,
 					)
-					return err
+					if err != nil {
+						return err
+					}
+					if isManagedMySQLConnectionKey(request.Key) &&
+						(request.Operation == "start" || request.Operation == "restart") {
+						return registerMissingStartedMySQLConnection(request.Version)
+					}
+					return nil
 				}
 				if request.Operation == "configure" {
 					_, err := installer.ApplyServiceConfigurationTask(
@@ -208,6 +215,13 @@ func getTaskManager() (*softwaretask.Manager, error) {
 					OfflinePackageID:   request.OfflinePackageID,
 					OfflinePackagePath: request.OfflinePackagePath,
 				}
+				stoppedMySQLBefore := false
+				if isManagedMySQLConnectionKey(params.Key) && params.ResolvedPackage != nil {
+					probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					probe, probeErr := installer.InspectInstallationService(probeCtx, params)
+					cancel()
+					stoppedMySQLBefore = probeErr == nil && isVerifiedStoppedMySQLProbe(probe) && probe.RuntimeVersion != ""
+				}
 				if _, err := installer.InstallTask(ctx, params, logPath, reporter); err != nil {
 					return err
 				}
@@ -232,6 +246,17 @@ func getTaskManager() (*softwaretask.Manager, error) {
 					}
 				}
 				if slices.Contains(models.DatabaseSoftwareKeys, params.Key) && params.Pwd != "" {
+					if stoppedMySQLBefore {
+						probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+						probe, probeErr := installer.InspectInstallationService(probeCtx, params)
+						cancel()
+						if probeErr == nil && isVerifiedStoppedMySQLProbe(probe) && probe.RuntimeVersion == params.Version {
+							// The signed component verified the replacement while preserving
+							// the stopped service. Do not undo that policy just to ping SQL.
+							reporter.OnActionProgress("verify", 100, "mysql.connection.deferred", "数据库保持停止；启动后登记托管连接")
+							return nil
+						}
+					}
 					// The managed SQL credential is separate from the Linux runtime
 					// account and follows the component's mysql-username parameter.
 					if err := storageService.EnsureManagedLocalMySQLConnection(
@@ -443,7 +468,7 @@ func SubmitOfflineInstallationTask(
 	}
 	componentKey := strings.ToLower(strings.TrimSpace(req.Key))
 	switch componentKey {
-	case "fail2ban", "docker", "docker-compose", "phpmyadmin", "redis", "mongodb", "minio", "opensearch", "firewalld", "db", "mysql", "mariadb", "webserver", "nginx", "openresty", "tengine", "caddy", "apache", "php", "nodejs", "tomcat":
+	case "fail2ban", "clamav", "docker", "docker-compose", "phpmyadmin", "redis", "mongodb", "minio", "opensearch", "firewalld", "db", "mysql", "mariadb", "webserver", "nginx", "openresty", "tengine", "caddy", "apache", "php", "nodejs", "tomcat":
 	default:
 		return nil, fmt.Errorf("offline installation is not supported for component %s", componentKey)
 	}
@@ -984,4 +1009,57 @@ func parseEventSequence(value string) int64 {
 func parseQueryBool(value string) bool {
 	result, _ := strconv.ParseBool(value)
 	return result
+}
+
+func isManagedMySQLConnectionKey(key string) bool {
+	key = strings.ToLower(strings.TrimSpace(key))
+	return key == "db" || key == "mysql"
+}
+
+func isVerifiedStoppedMySQLProbe(probe softwareService.ComponentServiceProbe) bool {
+	return probe.Component == "mysql" && probe.LoadState == "loaded" &&
+		probe.ActiveState == "inactive" && probe.SubState == "dead"
+}
+
+func registerMissingStartedMySQLConnection(version string) error {
+	var installed models.Software
+	err := app.DB().Where("installed = ? AND version = ? AND (`key` IN ? OR component = ?)",
+		true, version, []string{"mysql", "db"}, "mysql").
+		Order("install_time DESC, id DESC").First(&installed).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Ordinary service controls resolve the verified installed package inside
+	// the installer and do not carry a preview pin. Limit deferred registration
+	// to a package-managed installation; imported external services stay intact.
+	if installed.Origin == legacyoneinstack.Origin || strings.TrimSpace(installed.InstalledPackageVersion) == "" {
+		return nil
+	}
+	params := &input.InstallParams{Key: "mysql", Version: version}
+	if err := softwareService.RestoreInstalledParameters(params, nil); err != nil {
+		return err
+	}
+	softwareService.NormalizeInstallParams(params)
+	if params.Pwd == "" {
+		return nil
+	}
+	port := strings.TrimSpace(params.Port)
+	if port == "" {
+		port = "3306"
+	}
+	var count int64
+	if err := app.DB().Model(&models.Storage{}).
+		Where("type = ? AND port = ? AND addr IN ?", "mysql", port, []string{"127.0.0.1", "localhost"}).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	// Preserve all existing user or automatically managed connections. Only a
+	// missing connection deferred by a stopped installation needs creation.
+	if count != 0 {
+		return nil
+	}
+	return storageService.EnsureManagedLocalMySQLConnection(port, softwareService.ManagedMySQLDatabaseUsername(params), params.Pwd)
 }

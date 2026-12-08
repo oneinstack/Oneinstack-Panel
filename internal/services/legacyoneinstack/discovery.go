@@ -390,6 +390,30 @@ func Scan(ctx context.Context, sourceDir string) (*Report, error) {
 				c.Config = resolved
 			}
 		}
+		if spec.id == "tengine" {
+			// The managed Tengine layout uses tengine.conf. Historical hosts
+			// may retain nginx.conf as an alias, which cannot be persisted as
+			// a control path because all later reads reject symbolic links.
+			preferred := filepath.Join(dir, "conf/tengine.conf")
+			info, statErr := os.Lstat(c.Config)
+			usePreferred := errors.Is(statErr, os.ErrNotExist)
+			if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+				target, err := os.Readlink(c.Config)
+				if err == nil && !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(c.Config), target)
+				}
+				usePreferred = err == nil && filepath.Clean(target) == preferred
+			}
+			if usePreferred {
+				if _, err := ReadFile(preferred); err == nil {
+					c.Config = preferred
+				}
+			}
+			if ValidatePath(c.Config) != nil {
+				r.Warnings = append(r.Warnings, spec.id+": unsafe configuration path; original configuration is unchanged")
+				continue
+			}
+		}
 		c.DataDir = r.options[strings.TrimSuffix(spec.option, "_install_dir")+"_data_dir"]
 		if spec.group == "database" {
 			if _, err := ReadFile(c.Config); err != nil {
@@ -524,7 +548,7 @@ type componentSpec struct {
 
 var componentSpecs = []componentSpec{
 	{"nginx", "webserver", "Nginx", "nginx_install_dir", "/usr/local/nginx", "conf/nginx.conf", "web-server", []string{"sbin/nginx"}, []string{"nginx"}, []string{"-v"}, []string{"web_service"}, true},
-	{"tengine", "tengine", "Tengine", "tengine_install_dir", "/usr/local/tengine", "conf/nginx.conf", "web-server", []string{"sbin/nginx", "sbin/tengine"}, []string{"nginx", "tengine"}, []string{"-v"}, []string{"web_service"}, true},
+	{"tengine", "tengine", "Tengine", "tengine_install_dir", "/usr/local/tengine", "conf/nginx.conf", "web-server", []string{"sbin/nginx", "sbin/tengine"}, []string{"nginx", "tengine", "oneinstack-tengine"}, []string{"-v"}, []string{"web_service"}, true},
 	{"openresty", "openresty", "OpenResty", "openresty_install_dir", "/usr/local/openresty", "nginx/conf/nginx.conf", "web-server", []string{"nginx/sbin/nginx"}, []string{"nginx", "openresty"}, []string{"-v"}, []string{"web_service"}, true},
 	{"apache", "apache", "Apache", "apache_install_dir", "/usr/local/apache", "conf/httpd.conf", "web-server", []string{"bin/httpd"}, []string{"httpd", "apache2"}, []string{"-v"}, []string{"web_service"}, true},
 	{"mysql", "db", "MySQL", "mysql_install_dir", "/usr/local/mysql", "my.cnf", "database", []string{"bin/mysqld"}, []string{"mysqld", "mysql"}, []string{"--version"}, []string{"database"}, false},

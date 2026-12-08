@@ -108,7 +108,7 @@ func (e *InstallParameterError) InstallationMessage() string {
 		return "安装参数不能使用过于宽泛的系统目录，请指定更具体的目录后重试"
 	case "PHP 版本必须是 x.y.z 精确版本，并且属于 Center 已发布的版本":
 		return message
-	case "MySQL 版本必须选择 Panel 返回的精确可安装版本 8.0.45":
+	case "MySQL 版本必须选择 Panel 返回的精确可安装版本 8.0.46":
 		return message
 	case "MariaDB 版本必须是 10.11.19 或 11.4.13":
 		return message
@@ -165,7 +165,7 @@ func (e *InstallParameterError) InstallationMessage() string {
 		"数据库运行账户必须以小写字母或下划线开头，仅允许小写字母、数字、下划线和连字符，长度为 1-32 个字符",
 		"MySQL 登录用户必须以小写字母或下划线开头，仅允许小写字母、数字、下划线和连字符，长度为 1-32 个字符",
 		"数据库登录用户必须以小写字母或下划线开头，仅允许小写字母、数字、下划线和连字符，长度为 1-32 个字符",
-		"MongoDB 版本必须是 8.0.17、8.0.32 或 9.0.8",
+		"MongoDB 安全安装版本必须是 8.0.38 或 9.0.8",
 		"MySQL 密码必须为 12-128 个字符，仅允许字母、数字及 _ @ % + = : , . ! # ? -",
 		"数据库密码必须为 12-128 个字符，仅允许字母、数字及 _ @ % + = : , . ! # ? -",
 		"MySQL 绑定地址必须是合法 IPv4 或 IPv6 地址",
@@ -517,9 +517,9 @@ func (e *InstallDependencyError) UserMessage(locale string) string {
 		return "无法连接 Docker，请先启动 Docker 服务，并检查面板运行用户的 Docker socket 访问权限后重试"
 	case "DOCKER_ENGINE_VERSION_MISMATCH":
 		if english {
-			return "Docker Compose 5.5.1 requires Docker Engine 29.8.0. Install or upgrade Docker to the required version before retrying."
+			return "Docker Compose 5.8.1 requires the local Docker29.10.1 security SDK with qualified containerd, runc and static dependencies. Install or upgrade Docker before retrying."
 		}
-		return "Docker Compose 5.5.1 需要 Docker Engine 29.8.0，请先安装或升级 Docker 到所需版本后重试"
+		return "Docker Compose5.8.1 需要本地 Docker29.10.1 安全SDK及合格的 containerd、runc 与静态依赖，请先安装或升级 Docker 后重试"
 	default:
 		if english {
 			return "The Docker status check timed out or was canceled. Check the Docker service and retry."
@@ -565,23 +565,35 @@ func validateComposeEngineDependency(ctx context.Context, params *input.InstallP
 	if err != nil {
 		return &InstallDependencyError{Code: "DOCKER_ENGINE_MISSING"}
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if params.Version == "5.8.1" {
+		docker = "/usr/local/bin/docker"
+	}
+	config, err := os.MkdirTemp("", "oneinstack-docker-probe-")
+	if err != nil {
+		return &InstallDependencyError{Code: "DOCKER_ENGINE_UNAVAILABLE"}
+	}
+	defer os.RemoveAll(config)
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	// Use the component's read-only server-version command. The container
-	// service also probes Compose itself, which is optional at this stage.
-	command := exec.CommandContext(probeCtx, docker, "version", "--format", "{{.Server.Version}}")
-	command.WaitDelay = time.Second
-	version, err := command.Output()
+	version, err := dockerDependencyProbe(probeCtx, docker, config, "version", "--format", "{{json .Server}}")
 	if probeCtx.Err() != nil {
 		return &InstallDependencyError{Code: "DOCKER_ENGINE_PROBE_TIMEOUT"}
 	}
-	if err != nil || strings.TrimSpace(string(version)) == "" {
+	if err != nil || len(version) == 0 {
 		return &InstallDependencyError{Code: "DOCKER_ENGINE_UNAVAILABLE"}
 	}
-	// Mirror the current fixed-version component's check_engine contract. New
-	// Compose versions retain their signed script precheck as the final authority.
-	if params.Version == "5.5.1" && strings.TrimSpace(string(version)) != "29.8.0" {
+	if params.Version == "5.8.1" && !qualifiedComposeEngine(probeCtx, docker, config, version) {
+		if probeCtx.Err() != nil {
+			return &InstallDependencyError{Code: "DOCKER_ENGINE_PROBE_TIMEOUT"}
+		}
 		return &InstallDependencyError{Code: "DOCKER_ENGINE_VERSION_MISMATCH"}
+	}
+	// Preserve the historical version's dependency contract for its pinned path.
+	if params.Version == "5.5.1" {
+		var server struct{ Version string }
+		if json.Unmarshal(version, &server) != nil || server.Version != "29.8.0" {
+			return &InstallDependencyError{Code: "DOCKER_ENGINE_VERSION_MISMATCH"}
+		}
 	}
 	return nil
 }
@@ -713,8 +725,8 @@ func validateMongoDBInstallParams(params *input.InstallParams) error {
 	if params == nil || !strings.EqualFold(strings.TrimSpace(params.Key), "mongodb") {
 		return nil
 	}
-	if params.Version != "8.0.17" && params.Version != "8.0.32" && params.Version != "9.0.8" {
-		return &InstallParameterError{Field: "version", Message: "MongoDB 版本必须是 8.0.17、8.0.32 或 9.0.8"}
+	if params.Version != "8.0.17" && params.Version != "8.0.32" && params.Version != "8.0.38" && params.Version != "9.0.8" {
+		return &InstallParameterError{Field: "version", Message: "MongoDB 安全安装版本必须是 8.0.38 或 9.0.8"}
 	}
 	if len(params.Pwd) < 12 || len(params.Pwd) > 128 || strings.ContainsAny(params.Pwd, "\x00\r\n") {
 		return &InstallParameterError{Field: "mongodb-admin-password", Message: "MongoDB 管理员密码必须为 12-128 个字符且不能包含换行"}

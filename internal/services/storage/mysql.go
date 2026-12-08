@@ -22,14 +22,20 @@ import (
 )
 
 type MysqlOP struct {
-	ID       int64
-	Addr     string
-	Port     string
-	Root     string
-	Password string
-	Type     string
-	Lib      string
-	DB       *gorm.DB
+	ID           int64
+	Addr         string
+	Port         string
+	Root         string
+	Password     string
+	Type         string
+	Lib          string
+	DB           *gorm.DB
+	ManagedLocal bool
+}
+
+type localMySQLIdentity struct {
+	port    int
+	version string
 }
 type DbInfo struct {
 	DbName   string
@@ -50,14 +56,15 @@ const managedMySQLAccountHost = "%"
 
 func NewMysqlOP(p *models.Storage, lib string) *MysqlOP {
 	return &MysqlOP{
-		ID:       p.ID,
-		Addr:     p.Addr,
-		Port:     p.Port,
-		Root:     p.Root,
-		Password: p.Password,
-		Type:     p.Type,
-		DB:       nil,
-		Lib:      lib,
+		ID:           p.ID,
+		Addr:         p.Addr,
+		Port:         p.Port,
+		Root:         p.Root,
+		Password:     p.Password,
+		Type:         p.Type,
+		DB:           nil,
+		Lib:          lib,
+		ManagedLocal: strings.Contains(p.Remark, "面板自动管理"),
 	}
 }
 
@@ -84,6 +91,10 @@ func (s *MysqlOP) ConnectContext(ctx context.Context) error {
 		InterpolateParams:    true,
 		AllowNativePasswords: true,
 	}
+	identity, err := configureManagedMySQLTransport(ctx, s, &driverConfig)
+	if err != nil {
+		return wrapConnectionError(err)
+	}
 	dsn := driverConfig.FormatDSN()
 	db, err := gorm.Open(gormmysql.Open(dsn), &gorm.Config{
 		Logger:               logger.Default.LogMode(logger.Silent),
@@ -101,6 +112,18 @@ func (s *MysqlOP) ConnectContext(ctx context.Context) error {
 	if err := sqlDB.PingContext(pingContext); err != nil {
 		_ = sqlDB.Close()
 		return wrapConnectionError(err)
+	}
+	if identity != nil {
+		var port int
+		var version string
+		if err := sqlDB.QueryRowContext(pingContext, "SELECT @@port, @@version").Scan(&port, &version); err != nil {
+			_ = sqlDB.Close()
+			return wrapConnectionError(err)
+		}
+		if port != identity.port || strings.SplitN(version, "-", 2)[0] != identity.version {
+			_ = sqlDB.Close()
+			return wrapConnectionError(fmt.Errorf("managed local MySQL runtime identity changed; refresh the installed component"))
+		}
 	}
 	s.DB = db
 	return nil
@@ -371,12 +394,13 @@ func (s *MysqlOP) CreateLibrary(lb *models.Library) error {
 		return err
 	}
 	credentialCheck := &MysqlOP{
-		Addr:     s.Addr,
-		Port:     s.Port,
-		Root:     lb.User,
-		Password: lb.Password,
-		Type:     s.Type,
-		Lib:      lib,
+		Addr:         s.Addr,
+		Port:         s.Port,
+		Root:         lb.User,
+		Password:     lb.Password,
+		Type:         s.Type,
+		Lib:          lib,
+		ManagedLocal: s.ManagedLocal,
 	}
 	if err := credentialCheck.Connect(); err != nil {
 		cleanup()
@@ -445,12 +469,13 @@ func (s *MysqlOP) UpdateLibraryPassword(lb *models.Library, password string) err
 		return fmt.Errorf("update database user password: %w", err)
 	}
 	credentialCheck := &MysqlOP{
-		Addr:     s.Addr,
-		Port:     s.Port,
-		Root:     lb.User,
-		Password: password,
-		Type:     s.Type,
-		Lib:      lb.Name,
+		Addr:         s.Addr,
+		Port:         s.Port,
+		Root:         lb.User,
+		Password:     password,
+		Type:         s.Type,
+		Lib:          lb.Name,
+		ManagedLocal: s.ManagedLocal,
 	}
 	if err := credentialCheck.Connect(); err != nil {
 		return fmt.Errorf("verify updated database user credential: %w", err)

@@ -20,7 +20,7 @@ const (
 	maxPackageFiles  = 512
 )
 
-func extractPackage(archiveName, destination string, maxExpandedBytes int64) (Manifest, error) {
+func extractPackage(archiveName, destination string, maxExpandedBytes int64, admissionChecks ...func(Manifest) error) (Manifest, error) {
 	parent := filepath.Dir(destination)
 	temporaryRoot, err := os.MkdirTemp(parent, ".extract-*")
 	if err != nil {
@@ -102,6 +102,11 @@ func extractPackage(archiveName, destination string, maxExpandedBytes int64) (Ma
 	manifest, err := validateDirectory(temporaryRoot)
 	if err != nil {
 		return Manifest{}, err
+	}
+	for _, check := range admissionChecks {
+		if err := check(manifest); err != nil {
+			return Manifest{}, err
+		}
 	}
 	if err := os.Rename(temporaryRoot, destination); err != nil {
 		if existing, existingErr := validateDirectory(destination); existingErr == nil &&

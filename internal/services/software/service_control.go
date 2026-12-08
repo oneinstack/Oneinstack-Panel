@@ -21,6 +21,7 @@ import (
 	"oneinstack/internal/services/componentstate"
 	"oneinstack/internal/services/legacyoneinstack"
 	"oneinstack/internal/services/scriptregistry"
+	"oneinstack/router/input"
 
 	"gorm.io/gorm"
 )
@@ -455,6 +456,17 @@ func verifyServiceActionReady(
 				continue
 			}
 			loadedUnit = true
+			if definition.Component == "mysql" || definition.Component == "caddy" || definition.Component == "nginx" || definition.Component == "tengine" || definition.Component == "openresty" || definition.Component == "tomcat" || definition.Component == "docker" || definition.Component == "clamav" {
+				state, stateErr := systemdShowProperty(ctx, unit, "ActiveState")
+				if stateErr != nil {
+					return fmt.Errorf("stop action verification failed: inspect service %s state: %w", serviceName, stateErr)
+				}
+				if state == "inactive" {
+					// systemd may unload a healthy stopped unit before reset-failed.
+					// No failure state exists to clear for an inactive managed unit.
+					continue
+				}
+			}
 			if err := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", unit).Run(); err == nil {
 				return fmt.Errorf("stop action verification failed: service %s is still active", serviceName)
 			}
@@ -783,6 +795,36 @@ func (installer *Installer) inspectService(
 		return ComponentServiceProbe{}, fmt.Errorf("resolve %s status package: %w", definition.Component, err)
 	}
 	return installer.inspectPreparedService(ctx, definition, version, componentPackage)
+}
+
+// InspectInstallationService probes the fixed installation package with the
+// same validated paths and trusted state root as the installation itself.
+func (installer *Installer) InspectInstallationService(ctx context.Context, params *input.InstallParams) (ComponentServiceProbe, error) {
+	if params == nil || params.ResolvedPackage == nil {
+		return ComponentServiceProbe{}, errors.New("fixed installation package is required for status inspection")
+	}
+	definition, err := NormalizeServiceComponent(params.Key)
+	if err != nil {
+		return ComponentServiceProbe{}, err
+	}
+	registry, err := scriptregistry.New(app.ONE_CONFIG.ScriptCenter)
+	if err != nil {
+		return ComponentServiceProbe{}, err
+	}
+	pkg, err := registry.ResolveFixed(definition.Component, params.Version, *params.ResolvedPackage)
+	if err != nil {
+		return ComponentServiceProbe{}, err
+	}
+	info, err := scriptInfoFromPackage(pkg, "status")
+	if err != nil {
+		return ComponentServiceProbe{}, err
+	}
+	installer.setScriptParams(info, params)
+	output, err := installer.scriptManager.ExecuteProbe(ctx, info, maxServiceProbeBytes)
+	if err != nil {
+		return ComponentServiceProbe{}, err
+	}
+	return parseComponentServiceProbe(output, definition)
 }
 
 // InspectServiceWithPackage probes with the exact signed package used by a retest task.

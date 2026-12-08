@@ -38,7 +38,7 @@ var softwareCategoryOrder = []string{
 	"AI / 大模型",
 }
 
-const managedMySQLPublishedVersion = "8.0.45"
+const managedMySQLPublishedVersion = "8.0.46"
 
 const defaultComponentStateRoot = "/var/lib/oneinstack/components"
 
@@ -764,10 +764,16 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		normalizeMySQLVersionPresentation(&groupedResults[i])
 		hydrateFirewalldInstallation(&groupedResults[i])
 		normalizeExactVersionPresentation(&groupedResults[i])
+		normalizeNginxVersionPresentation(&groupedResults[i])
 		normalizeNodeJSVersionPresentation(&groupedResults[i])
 		normalizeRedisVersionPresentation(&groupedResults[i])
+		normalizeMongoDBVersionPresentation(&groupedResults[i])
+		normalizeTomcatVersionPresentation(&groupedResults[i])
+		normalizeOpenRestyVersionPresentation(&groupedResults[i])
+		normalizeCaddyVersionPresentation(&groupedResults[i])
 		normalizeSoftwareUpgrade(&groupedResults[i])
 		normalizeMinIOVersionPresentation(&groupedResults[i])
+		normalizeTengineVersionPresentation(&groupedResults[i])
 		defaultVersion := strings.TrimSpace(groupedResults[i].RecommendedVersion)
 		if defaultVersion == "" && groupedResults[i].Installed {
 			defaultVersion = strings.TrimSpace(groupedResults[i].InstallVersion)
@@ -884,6 +890,7 @@ func normalizeMySQLVersionPresentation(item *output.Software) {
 		!strings.EqualFold(strings.TrimSpace(item.Component), "mysql")) {
 		return
 	}
+	item.SecurityWarning = mysqlEOLWarning
 	item.VersionLines = []string{}
 	item.Versions = []string{}
 	item.RecommendedVersion = ""
@@ -925,8 +932,8 @@ func normalizeExactVersionPresentation(item *output.Software) {
 	}
 	key := strings.ToLower(strings.TrimSpace(item.Key))
 	component := strings.ToLower(strings.TrimSpace(item.Component))
-	if key != "redis" && key != "nodejs" && key != "mongodb" && key != "mariadb" && key != "php" && key != "adminer" && key != "webserver" && key != "nginx" && key != "openresty" && key != "caddy" && key != "apache" &&
-		component != "redis" && component != "nodejs" && component != "mongodb" && component != "mariadb" && component != "php" && component != "adminer" && component != "nginx" && component != "openresty" && component != "caddy" && component != "apache" {
+	if key != "tomcat" && key != "redis" && key != "nodejs" && key != "mongodb" && key != "mariadb" && key != "php" && key != "adminer" && key != "webserver" && key != "nginx" && key != "openresty" && key != "caddy" && key != "apache" &&
+		component != "tomcat" && component != "redis" && component != "nodejs" && component != "mongodb" && component != "mariadb" && component != "php" && component != "adminer" && component != "nginx" && component != "openresty" && component != "caddy" && component != "apache" {
 		return
 	}
 	options := make([]output.VersionOption, 0, len(item.VersionOptions))
@@ -1075,7 +1082,9 @@ func normalizeSoftwareUpgrade(item *output.Software) {
 			return
 		}
 	}
-	if strings.EqualFold(component, "redis") && strings.TrimSpace(item.RecommendedVersion) == "" {
+	if (strings.EqualFold(component, "redis") || strings.EqualFold(component, "mongodb") ||
+		strings.EqualFold(component, "tomcat") || strings.EqualFold(component, "openresty") ||
+		strings.EqualFold(component, "caddy")) && strings.TrimSpace(item.RecommendedVersion) == "" {
 		item.IsUpdate = false
 		item.UpdateReason = ""
 		if item.HostInstallation != nil {

@@ -1079,6 +1079,9 @@ func (installer *Installer) ApplyServiceConfigurationTask(
 	if err != nil {
 		return "", err
 	}
+	if err := validateOpenRestyInstallationPackage(definition.Component, componentPackage.Manifest.Component.Version); err != nil {
+		return "", err
+	}
 	definition, err = manifestConfigurationDefinition(definition, componentPackage.Manifest)
 	if err != nil {
 		return "", err

@@ -85,7 +85,19 @@ func RunOfflineInstallation(c *gin.Context) {
 	if maxPackageBytes < 1 {
 		maxPackageBytes = 128 << 20
 	}
-	if err := c.Request.ParseMultipartForm(maxPackageBytes); err != nil {
+	// The configured file limit is independent from the in-memory multipart
+	// budget: large native Bundles spill to a temporary file instead of RAM.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxPackageBytes+(2<<20))
+	memoryBudget := int64(32 << 20)
+	if maxPackageBytes < memoryBudget {
+		memoryBudget = maxPackageBytes
+	}
+	defer func() {
+		if c.Request.MultipartForm != nil {
+			_ = c.Request.MultipartForm.RemoveAll()
+		}
+	}()
+	if err := c.Request.ParseMultipartForm(memoryBudget); err != nil {
 		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "离线安装包请求格式不正确"))
 		return
 	}
@@ -154,6 +166,36 @@ func RunOfflineInstallation(c *gin.Context) {
 	key := strings.TrimSpace(c.PostForm("key"))
 	if key == "" {
 		key = "fail2ban"
+	}
+	if strings.EqualFold(key, "mysql") || strings.EqualFold(key, "db") {
+		// Use the same visible MySQL parameters and downstream validators as
+		// online installation. Runtime and SQL identities remain separate.
+		for _, name := range []string{
+			"mysql-port", "mysql-bind-address", "run-user", "run-group",
+			"mysql-username", "mysql-password",
+		} {
+			if value := c.PostForm(name); value != "" {
+				parameters[name] = value
+			}
+		}
+	}
+	if strings.EqualFold(key, "caddy") {
+		// Keep offline uploads aligned with Caddy's visible online fields.
+		// Source paths and service identity remain server-owned.
+		for _, name := range []string{"port", "php-fpm-socket", "web-root"} {
+			if value := c.PostForm(name); value != "" {
+				parameters[name] = value
+			}
+		}
+	}
+	if strings.EqualFold(key, "nginx") || strings.EqualFold(key, "webserver") {
+		// Use Nginx's visible online fields with the same manifest validators.
+		// Bundle paths and installation mode remain server-owned.
+		for _, name := range []string{"port", "nginx-port", "php-fpm-socket", "web-root", "run-user", "run-group"} {
+			if value := c.PostForm(name); value != "" {
+				parameters[name] = value
+			}
+		}
 	}
 	req := input.InstallParams{
 		Key:        key,

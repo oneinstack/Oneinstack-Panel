@@ -25,12 +25,31 @@ func (e *AdminerSecurityUpdateError) UserMessage(locale string) string {
 // and recovered install tasks. Maintenance keeps the installed version usable.
 func ValidateInstallationSecurity(component, version string) error {
 	switch strings.ToLower(strings.TrimSpace(component)) {
+	case "mysql":
+		if strings.TrimSpace(version) != managedMySQLPublishedVersion {
+			return &MySQLSecurityUpdateError{Version: version}
+		}
+		return nil
+	case "mongodb":
+		return validateMongoDBInstallationVersion(version)
+	case "tomcat":
+		return validateTomcatInstallationVersion(version)
+	case "openresty":
+		return validateOpenRestyInstallationVersion(version)
+	case "tengine":
+		return validateTengineInstallationVersion(version)
+	case "caddy":
+		return validateCaddyInstallationVersion(version)
+	case "docker", "docker-compose":
+		return validateDockerInstallationVersion(strings.ToLower(strings.TrimSpace(component)), version)
 	case "minio":
 		return &MinIOSecurityUpdateError{Version: version}
 	case "redis":
 		return validateRedisInstallationVersion(version)
 	case "nodejs":
 		return validateNodeJSInstallationVersion(version)
+	case "nginx":
+		return validateNginxInstallationVersion(version)
 	case "apache":
 		return validateApacheInstallationVersion(version)
 	case "php":

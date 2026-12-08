@@ -166,14 +166,22 @@ func (r *Registry) ImportOfflineBundle(
 	if err := os.MkdirAll(filepath.Dir(destination), 0750); err != nil {
 		return PackagePin{}, fmt.Errorf("create offline bundle destination: %w", err)
 	}
-	manifest, err := extractPackage(temporaryName, destination, maxExpandedBytes)
+	manifest, err := extractPackage(temporaryName, destination, maxExpandedBytes, func(manifest Manifest) error {
+		if !panelVersionCompatible(r.host.PanelVersion, manifest.Compatibility.Panel) {
+			return newRegistryError("PANEL_VERSION_UNSUPPORTED", "update Panel to a version compatible with the offline bundle before importing", nil)
+		}
+		if manifest.Component.ID != component || !manifest.supportsSoftwareVersion(softwareVersion) ||
+			!compatibleWithHost(manifest, r.host) || !manifest.sourceAvailableForHost(softwareVersion, r.host) {
+			return newRegistryError("HOST_PLATFORM_UNSUPPORTED", "offline bundle does not match the requested version or host", nil)
+		}
+		return nil
+	})
 	if err != nil {
+		var admissionError *registryError
+		if errors.As(err, &admissionError) {
+			return PackagePin{}, admissionError
+		}
 		return PackagePin{}, newRegistryError("PACKAGE_UNAVAILABLE", "offline bundle contents are invalid", err)
-	}
-	if manifest.Component.ID != component || !manifest.supportsSoftwareVersion(softwareVersion) ||
-		!compatibleWithHost(manifest, r.host) || !manifest.sourceAvailableForHost(softwareVersion, r.host) {
-		_ = os.RemoveAll(destination)
-		return PackagePin{}, newRegistryError("HOST_PLATFORM_UNSUPPORTED", "offline bundle does not match the requested version or host", nil)
 	}
 	return PackagePin{
 		Component:       component,
@@ -337,6 +345,9 @@ func (r *Registry) resolveFixed(ctx context.Context, component, softwareVersion 
 	}
 	if err != nil {
 		return Package{}, newRegistryError("PACKAGE_UNAVAILABLE", "the preview-fixed package is no longer cached", err)
+	}
+	if pin.PackageSource == "offline" && !panelVersionCompatible(r.host.PanelVersion, manifest.Compatibility.Panel) {
+		return Package{}, newRegistryError("PANEL_VERSION_UNSUPPORTED", "update Panel to a version compatible with the fixed offline bundle before execution", nil)
 	}
 	if manifest.Component.ID != component || manifest.Component.Version != pin.ResolvedVersion ||
 		!manifest.supportsSoftwareVersion(softwareVersion) || !compatibleWithHost(manifest, r.host) ||
@@ -1133,10 +1144,28 @@ func stableCenterErrorCode(code string, status int) string {
 	if status >= http.StatusBadRequest && status < http.StatusInternalServerError &&
 		status != http.StatusRequestTimeout {
 		switch code {
+		case "mongodb_security_update_required":
+			return "MONGODB_SECURITY_UPDATE_REQUIRED"
+		case "tomcat_security_update_required":
+			return "TOMCAT_SECURITY_UPDATE_REQUIRED"
+		case "openresty_security_update_required":
+			return "OPENRESTY_SECURITY_UPDATE_REQUIRED"
+		case "tengine_security_update_required":
+			return "TENGINE_SECURITY_UPDATE_REQUIRED"
+		case "caddy_security_update_required":
+			return "CADDY_SECURITY_UPDATE_REQUIRED"
+		case "mysql_security_update_required":
+			return "MYSQL_SECURITY_UPDATE_REQUIRED"
+		case "docker_security_update_required":
+			return "DOCKER_SECURITY_UPDATE_REQUIRED"
+		case "clamav_security_update_required":
+			return "CLAMAV_SECURITY_UPDATE_REQUIRED"
 		case "redis_security_update_required":
 			return "REDIS_SECURITY_UPDATE_REQUIRED"
 		case "nodejs_security_update_required":
 			return "NODEJS_SECURITY_UPDATE_REQUIRED"
+		case "nginx_security_update_required":
+			return "NGINX_SECURITY_UPDATE_REQUIRED"
 		case "apache_security_update_required":
 			return "APACHE_SECURITY_UPDATE_REQUIRED"
 		case "adminer_security_update_required":
@@ -1251,6 +1280,9 @@ func readOSRelease(fileName string) (string, string) {
 }
 
 func compatibleWithHost(manifest Manifest, host Host) bool {
+	if !panelVersionCompatible(host.PanelVersion, manifest.Compatibility.Panel) {
+		return false
+	}
 	architectureMatches := false
 	for _, architecture := range manifest.Compatibility.Architectures {
 		if architecture == host.Architecture {

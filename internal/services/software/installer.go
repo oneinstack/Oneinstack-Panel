@@ -1099,8 +1099,35 @@ func scriptInfoFromPackage(componentPackage scriptregistry.Package, actionName s
 		softwareVersion = strings.TrimSpace(manifest.Component.SoftwareVersions[0])
 	}
 	if actionName == "install" || actionName == "upgrade" {
+		if err := validateTomcatInstallationPackage(manifest.Component.ID, manifest.Component.Version); err != nil {
+			return nil, err
+		}
+		if err := validateOpenRestyInstallationPackage(manifest.Component.ID, manifest.Component.Version); err != nil {
+			return nil, err
+		}
+		if err := validateTengineInstallationPackage(manifest.Component.ID, manifest.Component.Version); err != nil {
+			return nil, err
+		}
+		if err := validateCaddyInstallationPackage(manifest.Component.ID, manifest.Component.Version); err != nil {
+			return nil, err
+		}
+		if !clamavPackageQualified(manifest) {
+			return nil, &ClamAVSecurityUpdateError{Version: manifest.Component.Version}
+		}
+		if err := validateNginxInstallationPackage(manifest.Component.ID, manifest.Component.Version); err != nil {
+			return nil, err
+		}
+		if err := validateMySQLInstallationPackage(manifest.Component.ID, manifest.Component.Version); err != nil {
+			return nil, err
+		}
 		if err := ValidateInstallationSecurity(manifest.Component.ID, softwareVersion); err != nil {
 			return nil, err
+		}
+		if err := validateMongoDBInstallationPackage(manifest.Component.ID, manifest.Component.Version); err != nil {
+			return nil, err
+		}
+		if !dockerPackageHasSecuritySource(manifest, softwareVersion) {
+			return nil, &DockerSecurityUpdateError{Component: manifest.Component.ID, Version: softwareVersion}
 		}
 	}
 	if manifest.Component.ID == "php" && (actionName == "install" || actionName == "upgrade") {
@@ -1528,6 +1555,11 @@ func (installer *Installer) setScriptParams(scriptInfo *script.ScriptInfo, param
 			componentState = "/var/lib/oneinstack/components"
 		}
 		scriptInfo.Params["ONEINSTACK_COMPONENT_STATE"] = filepath.Clean(componentState)
+		// Legacy manifests can declare this alias with a default. Keep it equal
+		// to the trusted state root so it cannot shadow the server-owned value.
+		if _, declared := scriptInfo.Params["COMPONENT_STATE_DIR"]; declared {
+			scriptInfo.Params["COMPONENT_STATE_DIR"] = filepath.Clean(componentState)
+		}
 		if installMode == "offline" {
 			offlinePath := strings.TrimSpace(params.OfflinePackagePath)
 			if offlinePath == "" {
@@ -1552,9 +1584,15 @@ func (installer *Installer) setScriptParams(scriptInfo *script.ScriptInfo, param
 	if scriptInfo.ActionName == "uninstall" {
 		if dataPolicy := installParameterValue(params.Parameters, "data-policy"); dataPolicy != "" {
 			scriptInfo.Params["UNINSTALL_DATA_POLICY"] = dataPolicy
+			if isManagedMySQLInstallKey(componentKey) {
+				scriptInfo.Params["DATA_POLICY"] = dataPolicy
+			}
 		}
 		if confirmation := installParameterValue(params.Parameters, "delete-data-confirm"); confirmation != "" {
 			scriptInfo.Params["UNINSTALL_CONFIRM_DATA_DELETION"] = confirmation
+			if isManagedMySQLInstallKey(componentKey) {
+				scriptInfo.Params["DELETE_DATA_CONFIRM"] = confirmation
+			}
 		}
 	}
 }

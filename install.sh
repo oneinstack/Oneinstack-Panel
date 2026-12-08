@@ -957,6 +957,7 @@ preflight_existing_database() {
     "$binary_source" update preflight >/dev/null; then
     rm -rf -- "$preflight_dir"
     if [[ "$service_was_active" == true ]]; then
+      systemctl reset-failed one.service >/dev/null 2>&1 || true
       systemctl start one.service || die "迁移预检失败，且旧 Panel 服务恢复启动失败"
     fi
     die "数据库迁移预检失败，未替换现有 Panel 文件"
@@ -971,6 +972,18 @@ write_service_file() {
   local temporary_update_service="${update_service_file}.new.$$"
   local temporary_network_recovery_service="${network_recovery_service_file}.new.$$"
   local temporary_panel_restore_service="${panel_restore_service_file}.new.$$"
+  # systemd < 230 (including CentOS 7's 219) expects the old directive in
+  # [Service]. Use that compatible spelling when no target manager is present.
+  local start_limit_unit=""
+  local start_limit_service="StartLimitInterval=0"
+  local manager_version=""
+  if command -v systemctl >/dev/null 2>&1; then
+    manager_version="$(systemctl --version 2>/dev/null || true)"
+    if [[ "$manager_version" =~ ^systemd[[:space:]]+([0-9]+) ]] && (( BASH_REMATCH[1] >= 230 )); then
+      start_limit_unit="StartLimitIntervalSec=0"
+      start_limit_service=""
+    fi
+  fi
   mkdir -p -- "$(dirname "$service_file")"
   cat >"$temporary_service" <<EOF
 ${MANAGED_MARKER}
@@ -980,10 +993,10 @@ Documentation=https://github.com/oneinstack/Oneinstack-Panel
 After=network-online.target
 Wants=network-online.target
 OnFailure=one-network-recover.service
-StartLimitIntervalSec=60
-StartLimitBurst=3
+${start_limit_unit}
 
 [Service]
+${start_limit_service}
 Type=simple
 WorkingDirectory=${install_dir_runtime}
 Environment=ONEINSTACK_BASE_PATH=${install_dir_runtime}
@@ -991,10 +1004,9 @@ Environment=ONEINSTACK_CONFIG_PATH=${install_dir_runtime}/config.yaml
 ExecStartPre=${install_dir_runtime}/one backup recover --unless-restore-active
 ExecStart=${install_dir_runtime}/one server start
 Restart=on-failure
-RestartSec=5s
-# Database migration failures are configuration/data errors. Do not let
-# systemd retry them until StartLimit is exhausted; repair or roll back via
-# the controlled update/backup flow, then start the service again.
+RestartSec=10s
+# Stop on permanent database migration errors. Repair or roll back through
+# the controlled update/backup flow before starting the service again.
 RestartPreventExitStatus=78
 TimeoutStopSec=15s
 KillSignal=SIGTERM
@@ -1182,6 +1194,7 @@ start_service() {
     systemctl enable one.service
   fi
   if [[ "$no_start" == false ]]; then
+    systemctl reset-failed one.service >/dev/null 2>&1 || true
     systemctl restart one.service
   fi
 }

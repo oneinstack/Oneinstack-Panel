@@ -135,7 +135,7 @@ func ensureManagedVhostLayout(database *gorm.DB, server WebServerInfo, vhostRoot
 		if !includeChanged || !mainExisted {
 			return cause
 		}
-		if restoreErr := atomicWriteConfig(filepath.Dir(mainPath), mainPath, originalMain); restoreErr != nil {
+		if restoreErr := atomicWritePreservedMainConfig(filepath.Dir(mainPath), mainPath, originalMain); restoreErr != nil {
 			return fmt.Errorf("%w; restore Web server main configuration failed: %v", cause, restoreErr)
 		}
 		if strings.EqualFold(server.Component, "caddy") {
@@ -197,7 +197,7 @@ func ensureEngineVhostInclude(server WebServerInfo, engineRoot string) (bool, er
 	default:
 		return false, fmt.Errorf("unsupported Web server engine %q", server.Component)
 	}
-	if err := atomicWriteConfig(filepath.Dir(mainPath), mainPath, []byte(updated)); err != nil {
+	if err := atomicWritePreservedMainConfig(filepath.Dir(mainPath), mainPath, []byte(updated)); err != nil {
 		return false, err
 	}
 	return true, nil

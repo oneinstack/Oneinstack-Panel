@@ -617,6 +617,7 @@ func EnsureManagedLocalMySQLConnection(port, username, password string) error {
 			Root:     username,
 			Password: password,
 			Type:     "mysql",
+			Remark:   existing.Remark,
 		}
 		if err := testStorageConnection(candidate); err != nil {
 			return fmt.Errorf("verify managed local MySQL connection: %w", err)
