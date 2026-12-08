@@ -6,6 +6,7 @@ setup() {
   TEST_TMPDIR="${BATS_TEST_TMPDIR:-${TMPDIR:-/tmp}}"
   TEST_WORK="$(mktemp -d "${TEST_TMPDIR}/one-components.XXXXXX")"
   export ONEINSTACK_COMPONENT_STATE="${TEST_WORK}/state"
+  export ONEINSTACK_TASK_ID="ci-contract-${BATS_TEST_NUMBER}-${RANDOM}"
   COMPONENTS=(nginx mysql php redis)
   REQUIRED_BIN="${TEST_WORK}/required-bin"
   mkdir -p "${REQUIRED_BIN}"
@@ -23,8 +24,8 @@ teardown() {
 
 component_version() {
   case "$1" in
-    nginx) printf '%s' "1.28.2" ;;
-    mysql) printf '%s' "8.0.45" ;;
+    nginx) printf '%s' "1.30.8" ;;
+    mysql) printf '%s' "8.0.46" ;;
     php) printf '%s' "8.3.37" ;;
     redis) printf '%s' "7.4.12" ;;
     *) return 1 ;;
@@ -122,7 +123,7 @@ run_validated_common() {
   [[ "$output" == *"REDIS_PASSWORD"* ]]
 }
 
-@test "precheck emits valid monotonic FD3 progress on supported Ubuntu hosts" {
+@test "precheck emits valid monotonic FD3 progress on the declared Debian 12 profile" {
   command -v jq >/dev/null
   local component precheck progress previous percent event_count progress_path
   local manager_bin="${TEST_WORK}/progress-manager-bin"
@@ -135,6 +136,18 @@ run_validated_common() {
 case "${1:-}" in
   --version) printf '%s\n' 'systemd 249 (progress contract fixture)' ;;
   show-environment) exit 0 ;;
+  show)
+    for argument in "$@"; do
+      case "${argument}" in --property=*) property="${argument#*=}" ;; esac
+    done
+    case "${property:-}" in
+      EnvironmentFiles) exit 0 ;;
+      LoadState) printf 'LoadState=not-found\n' ;;
+      ActiveState) printf 'ActiveState=inactive\n' ;;
+      MainPID) printf 'MainPID=0\n' ;;
+      *) printf '%s=\n' "${property}" ;;
+    esac
+    ;;
   *) exit 1 ;;
 esac
 SCRIPT
@@ -143,7 +156,7 @@ SCRIPT
     precheck="$(component_root "${component}")/scripts/precheck.sh"
     progress="${TEST_WORK}/${component}-progress.jsonl"
     progress_path="${PATH}"
-    [[ "${component}" != redis ]] || progress_path="${manager_bin}:${PATH}"
+    case "${component}" in mysql|redis) progress_path="${manager_bin}:${PATH}" ;; esac
     run env \
       PATH="${progress_path}" \
       SOFTWARE_VERSION="$(component_version "${component}")" \
@@ -220,7 +233,7 @@ exit 7
 SCRIPT
   chmod 0755 "${fake_bin}/curl"
   common="$(component_root nginx)/scripts/common.sh"
-  run env PATH="${fake_bin}:${PATH}" SOFTWARE_VERSION="1.28.2" \
+  run env PATH="${fake_bin}:${PATH}" SOFTWARE_VERSION="1.30.8" \
     bash -euc 'source "$1"; validate_inputs; download_verified "$2"' \
     _ "${common}" "${TEST_WORK}/network-failure.archive"
   [ "$status" -ne 0 ]
@@ -234,6 +247,33 @@ SCRIPT
 #!/usr/bin/env bash
 case "${1:-}" in
   is-active|is-enabled|show-environment) exit 1 ;;
+  show)
+    property=; unit=; previous=; value_only=false
+    for argument in "$@"; do
+      if [[ "${previous}" == -p || "${previous}" == --property ]]; then property="${argument}"; fi
+      case "${argument}" in
+        --property=*) property="${argument#*=}" ;;
+        --value) value_only=true ;;
+        *.service) unit="${argument}" ;;
+      esac
+      previous="${argument}"
+    done
+    case "${property:-}" in
+      FragmentPath) value="${OI_CONTRACT_MYSQL_UNIT:-}" ;;
+      ExecStart)
+        if [[ "${unit}" == oneinstack-nginx.service ]]; then value="{ path=${OI_CONTRACT_NGINX_BINARY} ; }"
+        else value="{ path=${OI_CONTRACT_MYSQL_INSTALL:-}/bin/mysqld ; }"; fi
+        ;;
+      User) value=nobody ;;
+      Group) value=nogroup ;;
+      MainPID) value=0 ;;
+      ActiveState) value=inactive ;;
+      UnitFileState) value=disabled ;;
+      LoadState) value=loaded ;;
+      *) value= ;;
+    esac
+    if [[ "${value_only}" == true ]]; then printf '%s\n' "${value}"; else printf '%s=%s\n' "${property}" "${value}"; fi
+    ;;
   *) exit 0 ;;
 esac
 SCRIPT
@@ -265,7 +305,7 @@ SCRIPT
             managed_control_unit() { return 1; }
             mkdir -p "${state_dir}"
             : >"${state_dir}/managed"
-            printf ci-rollback >"${active_operation_file}"
+            printf "%s" "${ONEINSTACK_TASK_ID}" >"${active_operation_file}"
             ;;
           redis) snapshot_external_redis() { :; } ;;
         esac
@@ -273,10 +313,34 @@ SCRIPT
         printf old >"${install_dir}/marker"
         [[ "${component}" == php ]] || printf old-unit >"${unit_file}"
         [[ "${component}" != mysql ]] || printf old-config >"${config_file}"
+        # Model a stopped managed layout; the native lifecycle profiles separately
+        # attest actual binaries, service identities and authenticated database data.
+        case "${component}" in
+          nginx)
+            mkdir -p "${install_dir}/sbin" "${install_dir}/conf" "${state_dir}"
+            printf "#!/bin/sh\nexit 0\n" >"${nginx_binary}"
+            chmod 0755 "${nginx_binary}"
+            printf "events {}\nhttp {}\n" >"${install_dir}/conf/nginx.conf"
+            printf "%s\n" "${software_version}" >"${state_dir}/version"
+            export OI_CONTRACT_NGINX_BINARY="${nginx_binary}"
+            ;;
+          mysql)
+            run_user=nobody; run_group=nogroup
+            mkdir -p "${install_dir}/bin" "${state_dir}" "${data_dir}/mysql"
+            printf "#!/bin/sh\nprintf \"mysqld Ver 8.0.45 fixture\\n\"\n" >"${install_dir}/bin/mysqld"
+            chmod 0755 "${install_dir}/bin/mysqld"
+            printf "8.0.45\n" >"${state_dir}/version"
+            export OI_CONTRACT_MYSQL_UNIT="${unit_file}" OI_CONTRACT_MYSQL_INSTALL="${install_dir}"
+            ;;
+        esac
         prepare_rollback
         mkdir -p "${install_dir}"
         printf new >"${install_dir}/marker"
         [[ "${component}" == php ]] || printf new-unit >"${unit_file}"
+        case "${component}" in
+          nginx) nginx_security_after ;;
+          mysql) mysql_record_pending ;;
+        esac
         restore_rollback
         [[ "$(cat "${install_dir}/marker")" == old ]]
         [[ "${component}" == php ]] || [[ "$(cat "${unit_file}")" == old-unit ]]

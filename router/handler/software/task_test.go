@@ -39,7 +39,7 @@ func TestMySQLInstallationUsesServerSideDefaultsAndDoesNotPersistSecret(t *testi
 	if err := app.InitDB(filepath.Join(t.TempDir(), "mysql-defaults.db")); err != nil {
 		t.Fatal(err)
 	}
-	configureClosedLoopPackage(t, "db", "mysql", "8.0.45")
+	configureClosedLoopPackage(t, "db", "mysql", "8.0.46")
 	requests := make(chan softwaretask.InstallRequest, 1)
 	manager := softwaretask.NewManager(
 		app.DB(),
@@ -64,7 +64,7 @@ func TestMySQLInstallationUsesServerSideDefaultsAndDoesNotPersistSecret(t *testi
 	})
 
 	task, err := SubmitInstallationTask(input.InstallParams{
-		Key: "db", Version: "8.0.45",
+		Key: "db", Version: "8.0.46",
 	}, 7)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestInstallationHandlerCreatesTaskAndStreamsTerminalEvent(t *testing.T) {
 	if err := app.InitDB(filepath.Join(t.TempDir(), "handler.db")); err != nil {
 		t.Fatal(err)
 	}
-	configureClosedLoopPackage(t, "webserver", "nginx", "1.28.2")
+	configureClosedLoopPackage(t, "webserver", "nginx", "1.31.10")
 	manager := softwaretask.NewManager(
 		app.DB(),
 		t.TempDir(),
@@ -145,7 +145,7 @@ func TestInstallationHandlerCreatesTaskAndStreamsTerminalEvent(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	request := httptest.NewRequest(http.MethodPost, "/v1/soft/install",
-		bytes.NewBufferString(`{"key":"webserver","version":"1.28.2"}`))
+		bytes.NewBufferString(`{"key":"webserver","version":"1.31.10"}`))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(response)
@@ -357,6 +357,12 @@ func configureClosedLoopPackage(t *testing.T, catalogKey, component, softwareVer
 		TrustedKeys:           metadata.trustedKeys,
 	}
 	app.ONE_CONFIG.ScriptCenter = centerConfig
+	if component == "mysql" || component == "nginx" {
+		fixture := models.Software{Key: catalogKey, Version: softwareVersion, Component: component, Name: component, Resource: "local"}
+		if err := app.DB().Where("`key` = ? AND version = ?", catalogKey, softwareVersion).FirstOrCreate(&fixture).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := app.DB().Model(&models.Software{}).
 		Where("`key` = ? AND version = ?", catalogKey, softwareVersion).
 		Updates(map[string]any{
@@ -366,13 +372,13 @@ func configureClosedLoopPackage(t *testing.T, catalogKey, component, softwareVer
 			"installable":            true,
 			"recommended":            true,
 			"catalog_channel":        "stable",
-			"latest_package_version": "1.0.0",
+			"latest_package_version": metadata.Manifest.Component.Version,
 		}).Error; err != nil {
 		t.Fatal(err)
 	}
 	var count int64
 	if err := app.DB().Model(&models.Software{}).
-		Where("`key` = ? AND version = ? AND catalog_managed = ? AND latest_package_version = ?", catalogKey, softwareVersion, true, "1.0.0").
+		Where("`key` = ? AND version = ? AND catalog_managed = ? AND latest_package_version = ?", catalogKey, softwareVersion, true, metadata.Manifest.Component.Version).
 		Count(&count).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +398,13 @@ type testPackageMetadata struct {
 
 func testPackageServer(t *testing.T, component, softwareVersion string) (*httptest.Server, testPackageMetadata) {
 	t.Helper()
-	archive := testComponentPackageArchive(t, component, softwareVersion)
+	packageVersion := "1.0.0"
+	if component == "mysql" {
+		packageVersion = "1.0.53"
+	} else if component == "nginx" {
+		packageVersion = "1.0.45"
+	}
+	archive := testComponentPackageArchive(t, component, softwareVersion, packageVersion)
 	digest := sha256.Sum256(archive)
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -401,7 +413,6 @@ func testPackageServer(t *testing.T, component, softwareVersion string) (*httpte
 	keyDigest := sha256.Sum256(publicKey)
 	keyID := hex.EncodeToString(keyDigest[:8])
 	digestHex := hex.EncodeToString(digest[:])
-	packageVersion := "1.0.0"
 	metadata := scriptregistry.Metadata{
 		Manifest: scriptregistry.Manifest{
 			SchemaVersion: 1,
@@ -449,13 +460,13 @@ func testPackageServer(t *testing.T, component, softwareVersion string) (*httpte
 	}
 }
 
-func testComponentPackageArchive(t *testing.T, component, softwareVersion string) []byte {
+func testComponentPackageArchive(t *testing.T, component, softwareVersion, packageVersion string) []byte {
 	t.Helper()
 	manifest := []byte(fmt.Sprintf(`schemaVersion: 1
 component:
   id: %s
   name: %s
-  version: 1.0.0
+  version: %s
   softwareVersions: ["%s"]
   channel: stable
 compatibility:
@@ -468,7 +479,7 @@ actions:
   install: scripts/install.sh
   verify: scripts/verify.sh
   uninstall: scripts/uninstall.sh
-`, component, component, softwareVersion))
+`, component, component, packageVersion, softwareVersion))
 	script := []byte("#!/usr/bin/env bash\nset -Eeuo pipefail\n")
 	scriptDigest := sha256.Sum256(script)
 	checksums := []byte(

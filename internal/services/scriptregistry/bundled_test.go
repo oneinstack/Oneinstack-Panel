@@ -17,8 +17,8 @@ func TestProductionBundledPackagesValidate(t *testing.T) {
 	}
 	expected := map[string][]string{
 		"firewalld": {"2.1.1"},
-		"nginx":     {"1.26.2", "1.28.2", "1.31.0"},
-		"mysql":     {"8.0.45"},
+		"nginx":     {"1.30.8", "1.31.10"},
+		"mysql":     {"8.0.46"},
 		"php":       {"8.1.34", "8.2.30", "8.3.30"},
 		"redis":     {"7.4.12"},
 	}

@@ -30,7 +30,7 @@ func TestManagerPersistsProgressWithoutSecretParameters(t *testing.T) {
 		if err := os.WriteFile(logPath, []byte("install output\n"), 0600); err != nil {
 			return err
 		}
-		reporter.OnPackageResolved("2.0.2", "remote")
+		reporter.OnPackageResolved("1.0.41", "remote")
 		reporter.OnActionStart("precheck")
 		reporter.OnActionComplete("precheck")
 		reporter.OnActionStart("install")
@@ -42,7 +42,7 @@ func TestManagerPersistsProgressWithoutSecretParameters(t *testing.T) {
 	})
 	task, err := manager.Submit(InstallRequest{
 		Key:      "webserver",
-		Version:  "1.28.2",
+		Version:  "1.31.10",
 		Port:     "80",
 		Username: "operator",
 		Password: "task-secret-value",
@@ -54,7 +54,7 @@ func TestManagerPersistsProgressWithoutSecretParameters(t *testing.T) {
 	if task.Progress != 100 || task.EventSeq < 5 {
 		t.Fatalf("unexpected completed task: %#v", task)
 	}
-	if task.ResolvedVersion != "2.0.2" || task.PackageSource != "remote" {
+	if task.ResolvedVersion != "1.0.41" || task.PackageSource != "remote" {
 		t.Fatalf("package resolution was not persisted: %#v", task)
 	}
 	if strings.Contains(task.ParametersJSON, "task-secret-value") {

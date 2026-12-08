@@ -250,7 +250,7 @@ func TestResolveInstalledReusesVerifiedPackageAcrossChannelChange(t *testing.T) 
 
 func TestProductionBundledFallbackIsPinnedAndRejectsCenterDenials(t *testing.T) {
 	bundledPath := filepath.Join("..", "..", "..", "script-registry", "bundled")
-	for _, component := range []struct{ name, version string }{{"nginx", "1.28.2"}, {"firewalld", "2.1.1"}} {
+	for _, component := range []struct{ name, version string }{{"nginx", "1.30.8"}, {"firewalld", "2.1.1"}} {
 		t.Run(component.name, func(t *testing.T) {
 			registry, err := New(config.ScriptCenter{
 				Enabled: true, URL: "http://127.0.0.1:8189", Channel: "stable",
@@ -260,6 +260,9 @@ func TestProductionBundledFallbackIsPinnedAndRejectsCenterDenials(t *testing.T) 
 				t.Fatal(err)
 			}
 			registry.host = Host{PanelVersion: "v0.1.0-test", SystemID: "ubuntu", SystemVersion: "24.04", Architecture: "amd64"}
+			if component.name == "nginx" {
+				registry.host = Host{PanelVersion: "1.2.62", SystemID: "debian", SystemVersion: "12", Architecture: "amd64"}
+			}
 			registry.client.Transport = handlerTransport{handler: http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 				http.Error(response, "Center unavailable", http.StatusServiceUnavailable)
 			})}
@@ -274,7 +277,7 @@ func TestProductionBundledFallbackIsPinnedAndRejectsCenterDenials(t *testing.T) 
 				Component: component.name, SoftwareVersion: component.version,
 				ResolvedVersion: pkg.Manifest.Component.Version, Channel: "stable",
 				PackageSource: "bundled", PackageSHA256: pkg.Metadata.SHA256,
-				TargetOS: "ubuntu", TargetOSVersion: "24.04", TargetArch: "amd64",
+				TargetOS: registry.host.SystemID, TargetOSVersion: registry.host.SystemVersion, TargetArch: registry.host.Architecture,
 			}
 			fixed, err := registry.ResolveFixed(component.name, component.version, pin)
 			if err != nil || fixed.Root != pkg.Root {

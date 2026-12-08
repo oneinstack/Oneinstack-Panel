@@ -141,12 +141,14 @@ jobs:
         run: |
           # Hosted runners include unrelated database/PHP installations. Exercise
           # component contracts on a clean host without taking over runner services.
+          # Fixed Nginx/MySQL packages declare Debian 12 amd64; Ubuntu runners
+          # continue to validate the Panel installer, not component qualification.
           docker run --rm \
             --volume "${GITHUB_WORKSPACE}:/workspace:ro" --workdir /workspace \
             --env CI=true --env GITHUB_ACTIONS=true \
             --env RUNNER_OS_LABEL="${RUNNER_OS_LABEL}" \
-            "ubuntu:${RUNNER_OS_LABEL#ubuntu-}" \
-            bash -euc 'apt-get update; apt-get install --yes bats jq curl procps; bats tests/component-scripts.bats'
+            "debian:12-slim" \
+            bash -euc 'apt-get update; apt-get install --yes bats jq curl procps acl attr perl; mkdir -p /run/systemd/system; bats tests/component-scripts.bats'
 
       - name: Build and package Linux amd64
         run: |

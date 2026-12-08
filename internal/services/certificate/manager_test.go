@@ -316,6 +316,11 @@ func TestRenewalSchedulerQueuesDueCertificateAndUpdatesExpiredStatus(t *testing.
 	if err := db.Create(expired).Error; err != nil {
 		t.Fatal(err)
 	}
+	// GORM applies the true default to a zero-valued bool during Create.
+	// Keep this expiration-only fixture from starting a competing renewal.
+	if err := db.Model(expired).Update("auto_renew", false).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := scheduler.Scan(context.Background()); err != nil {
 		t.Fatal(err)
 	}
