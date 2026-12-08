@@ -65,6 +65,28 @@ func inspectLegacyService(ctx context.Context, component, version string) (Compo
 	return probe, true, nil
 }
 
+// The adopted adapter rolls back inside its shell transaction. Relay its
+// progress to the existing task observer so durable recovery status matches
+// the actual file and service restoration without a second rollback action.
+type legacyUninstallProgressObserver struct{ script.ExecutionObserver }
+
+func (o legacyUninstallProgressObserver) OnActionProgress(action string, percent int, code, message string) {
+	if action == "uninstall" {
+		switch code {
+		case "legacy_uninstall_rollback_started":
+			o.OnRollbackStart()
+			return
+		case "legacy_uninstall_rollback_completed":
+			o.OnRollbackComplete(nil)
+			return
+		case "legacy_uninstall_rollback_failed":
+			o.OnRollbackComplete(errors.New("RECOVERY_REQUIRED: 接管组件回滚未完成，请保留归档并核对原目录与服务"))
+			return
+		}
+	}
+	o.ExecutionObserver.OnActionProgress(action, percent, code, message)
+}
+
 func legacyUninstallScript(ctx context.Context, params *input.RemoveParams) (*script.ScriptInfo, *input.InstallParams, bool, error) {
 	policy := params.DataPolicy
 	if policy == "" {

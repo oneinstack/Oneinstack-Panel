@@ -399,6 +399,9 @@ func (installer *Installer) UninstallTask(
 		return "", err
 	}
 	reportPackageResolution(observer, scriptInfo)
+	if observer != nil && scriptInfo.Source == legacyoneinstack.Origin && scriptInfo.ActionName == "uninstall" {
+		observer = legacyUninstallProgressObserver{ExecutionObserver: observer}
+	}
 	logName, err := installer.scriptManager.ExecuteScriptTask(
 		ctx,
 		scriptInfo,

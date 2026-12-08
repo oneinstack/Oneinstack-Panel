@@ -66,6 +66,7 @@ mysql*
 !/script-registry/
 !/script-registry/**
 !/internal/services/legacyoneinstack/service.sh
+!/internal/services/legacyoneinstack/uninstall.sh
 
 /.gocache/
 /.run/
