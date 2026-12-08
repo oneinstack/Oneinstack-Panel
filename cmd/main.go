@@ -402,6 +402,13 @@ func startServer() error {
 	if isServerRunning() {
 		return fmt.Errorf("server is already running")
 	}
+	policyContext, cancelPolicy := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := panelupdate.EnsureServiceRecoveryPolicy(policyContext, app.GetBasePath()); err != nil {
+		// Policy migration must never turn a local unit/configuration issue
+		// into another Panel startup outage.
+		log.Printf("Panel recovery policy was not applied; inspect the managed systemd unit: %v", err)
+	}
+	cancelPolicy()
 
 	networkConfig := panelServer.PanelConfig{
 		BindAddress:     app.ONE_CONFIG.System.BindAddress,
@@ -637,7 +644,7 @@ func startServer() error {
 		if !errors.Is(err, websiteService.ErrNginxUnavailable) {
 			return fmt.Errorf("initialize website task manager: %w", err)
 		}
-		log.Printf("website task service disabled until Nginx is installed: %v", err)
+		log.Printf("website task service unavailable until Web server discovery/configuration is repaired: %v", err)
 	} else {
 		websiteBackupCleaner, err := websitetask.NewCleaner(
 			websiteTaskManager,

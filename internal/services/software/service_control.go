@@ -161,7 +161,7 @@ func InstalledComponentServices(database *gorm.DB) ([]ComponentServiceDefinition
 		return definitions, nil
 	}
 	var rows []models.Software
-	if err := database.Where("installed = ? AND component <> ''", true).
+	if err := database.Where("installed = ?", true).
 		Order("install_time DESC, id DESC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -214,6 +214,10 @@ func serviceDefinitionFromRow(
 			definition.DisplayName = strings.TrimSpace(row.Name)
 		}
 		if strings.TrimSpace(row.ServiceName) != "" {
+			definition.ServiceName = strings.TrimSpace(row.ServiceName)
+		}
+		if row.Origin == legacyoneinstack.Origin {
+			// Empty means unverified, not the built-in managed unit name.
 			definition.ServiceName = strings.TrimSpace(row.ServiceName)
 		}
 		if strings.TrimSpace(row.RuntimeGroup) != "" {
@@ -1035,6 +1039,10 @@ func ClassifyServiceProbeError(err error) (string, string) {
 		return "", ""
 	}
 	switch {
+	case strings.Contains(err.Error(), "LEGACY_METADATA_UNAVAILABLE"):
+		return "legacy_metadata_unavailable", "外部组件记录已失效，请重新扫描接管"
+	case strings.Contains(err.Error(), "EXTERNAL_SERVICE_CONFLICT"):
+		return "external_service_unverified", "外部组件服务归属尚未验证"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return "probe_timeout", "状态探测超时"
 	case strings.Contains(err.Error(), "missing field"),

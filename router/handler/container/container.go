@@ -124,6 +124,17 @@ func ContainerStats(c *gin.Context) {
 	}
 	core.HandleSuccess(c, result)
 }
+
+func ListContainerStats(c *gin.Context) {
+	ctx, cancel := requestContext(c)
+	defer cancel()
+	items, err := service.AllStats(ctx)
+	if err != nil {
+		containerStatsError(c, err)
+		return
+	}
+	core.HandleSuccess(c, gin.H{"items": items, "total": len(items)})
+}
 func ListImages(c *gin.Context) {
 	ctx, cancel := requestContext(c)
 	defer cancel()
@@ -1621,6 +1632,11 @@ func requestContext(c *gin.Context) (context.Context, context.CancelFunc) {
 }
 
 func badRequest(c *gin.Context, err error) {
+	var environmentErr *input.ContainerEnvironmentError
+	if errors.As(err, &environmentErr) {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, environmentErr.Error(), "environment"))
+		return
+	}
 	core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "容器资源参数格式不正确"))
 }
 

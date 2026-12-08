@@ -595,6 +595,8 @@ func SetupRouter() *gin.Engine {
 		containerg.GET("/runtime", middleware.RequirePermission(accessservice.PermissionContainerRead), containerHandler.Runtime)
 		containerg.POST("/runtime/actions", middleware.RequirePermission(accessservice.PermissionContainerConfigWrite), containerHandler.RuntimeAction)
 		containerg.GET("", middleware.RequirePermission(accessservice.PermissionContainerRead), containerHandler.ListContainers)
+		containerg.GET("/list", middleware.RequirePermission(accessservice.PermissionContainerRead), containerHandler.ListContainers)
+		containerg.GET("/stats", middleware.RequirePermission(accessservice.PermissionContainerRead), containerHandler.ListContainerStats)
 		containerg.POST("", middleware.RequirePermission(accessservice.PermissionContainerWrite), containerHandler.CreateContainer)
 		containerg.POST("/cleanup", middleware.RequirePermission(accessservice.PermissionContainerDangerousCleanup), containerHandler.Cleanup)
 		containerg.GET("/tasks", middleware.RequirePermission(accessservice.PermissionContainerRead), middleware.RequireAnyPermission(accessservice.PermissionTaskReadSelf, accessservice.PermissionTaskReadAll, accessservice.PermissionContainerComposeWrite), containerHandler.ListContainerTasks)

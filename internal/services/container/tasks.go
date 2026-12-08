@@ -229,7 +229,10 @@ func (m *CreateTaskManager) validateTaskRequest(request TaskRequest) error {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		err := m.service.ValidateCreateImage(ctx, request.Create.Image)
+		err := m.service.ValidateCreateNetwork(ctx, request.Create.Networks)
+		if err == nil {
+			err = m.service.ValidateCreateImage(ctx, request.Create.Image)
+		}
 		cancel()
 		if err != nil {
 			return err

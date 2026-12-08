@@ -510,6 +510,23 @@ func validContainerStats(item map[string]any) bool {
 	return false
 }
 
+// AllStats uses one Docker sample for all running containers. An empty host
+// returns an empty list, rather than treating it as a missing container ID.
+func (s *Service) AllStats(ctx context.Context) ([]ContainerStats, error) {
+	items, err := s.linesJSON(ctx, "stats", "--no-stream", "--format", "{{json .}}")
+	if err != nil {
+		return nil, classifyStatsError(err)
+	}
+	result := make([]ContainerStats, 0, len(items))
+	for _, item := range items {
+		if !validContainerStats(item) {
+			return nil, ErrContainerStatsEmpty
+		}
+		result = append(result, ContainerStats{ID: stringValue(item, "ID"), Name: stringValue(item, "Name"), CPUPercent: stringValue(item, "CPUPerc"), MemoryUsage: stringValue(item, "MemUsage"), MemoryPercent: stringValue(item, "MemPerc"), NetworkIO: stringValue(item, "NetIO"), BlockIO: stringValue(item, "BlockIO"), PIDs: stringValue(item, "PIDs")})
+	}
+	return result, nil
+}
+
 func waitForContainerReadRetry(ctx context.Context) error {
 	timer := time.NewTimer(containerReadRetryInterval)
 	defer timer.Stop()
@@ -541,6 +558,9 @@ func classifyStatsError(err error) error {
 
 func (s *Service) CreateContainer(ctx context.Context, request ContainerCreateRequest) (string, error) {
 	if err := validateContainerCreateRequest(request); err != nil {
+		return "", err
+	}
+	if err := s.ValidateCreateNetwork(ctx, request.Networks); err != nil {
 		return "", err
 	}
 	name, err := validateName(request.Name)
@@ -878,9 +898,12 @@ func validateContainerCreateRequest(request ContainerCreateRequest) error {
 			addError("labels", "Label名称无效："+err.Error())
 		}
 	}
-	for key := range request.Environment {
+	for key, value := range request.Environment {
 		if _, err := validateEnvKey(key); err != nil {
 			addError("environment", "环境变量名称无效："+err.Error())
+		}
+		if strings.IndexByte(value, 0) >= 0 {
+			addError("environment", "环境变量值不能包含空字符")
 		}
 	}
 	for index, value := range request.Entrypoint {
@@ -998,6 +1021,19 @@ func (s *Service) ContainerAction(ctx context.Context, id, action string, force,
 		}
 	default:
 		return fmt.Errorf("不支持的容器操作: %s", action)
+	}
+	if action == "start" || action == "restart" {
+		snapshot, err := s.inspectContainerSnapshot(ctx, id)
+		if err != nil {
+			return err
+		}
+		_, bridge := snapshot.NetworkSettings.Networks["bridge"]
+		mode := snapshot.HostConfig.NetworkMode
+		if bridge || mode == "bridge" || mode == "default" || mode == "" {
+			if err := s.ValidateCreateNetwork(ctx, nil); err != nil {
+				return err
+			}
+		}
 	}
 	_, err = s.run(ctx, args...)
 	if err != nil {

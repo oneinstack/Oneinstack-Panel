@@ -101,10 +101,27 @@ func legacyWebServer(server WebServerInfo) (*legacyoneinstack.Component, error) 
 	}
 	c, err := legacyoneinstack.DecodeComponent(row.LegacyMetadata)
 	if err != nil {
-		return nil, err
+		// A stale import must disable website mutations, not the whole Panel.
+		// Do not fall through to the managed layout: that could rewrite an
+		// external server's includes using paths whose ownership is unknown.
+		return nil, fmt.Errorf("%w: LEGACY_METADATA_UNAVAILABLE: refresh OneinStack discovery before managing this Web server", ErrWebServerUnavailable)
 	}
-	if filepath.Clean(c.Binary) != filepath.Clean(server.BinaryPath) {
-		return nil, errors.New("legacy Web server executable changed")
+	if c.ID != server.Component || filepath.Clean(c.Binary) != filepath.Clean(server.BinaryPath) {
+		return nil, fmt.Errorf("%w: LEGACY_RUNTIME_CHANGED: refresh OneinStack discovery before managing this Web server", ErrWebServerUnavailable)
+	}
+	// Historical metadata can identify a valid service but lack the website
+	// layout fields. Classify that before lifecycle/certificate managers turn
+	// a missing root into a fatal initialization error.
+	for _, path := range []string{c.Config, c.VhostDir, c.WebRoot, c.LogRoot} {
+		if legacyoneinstack.ValidatePath(path) != nil {
+			return nil, fmt.Errorf("%w: LEGACY_METADATA_UNAVAILABLE: refresh the external Web server layout before managing websites", ErrWebServerUnavailable)
+		}
+	}
+	if strings.TrimSpace(row.ServiceName) == "" || c.Service == "" || c.UnitIdentity == "" || row.ServiceName != c.Service {
+		return nil, fmt.Errorf("%w: EXTERNAL_SERVICE_CONFLICT: the external Web server service identity has not been verified", ErrWebServerUnavailable)
+	}
+	if _, err := legacyoneinstack.VerifyService(context.Background(), c); err != nil {
+		return nil, fmt.Errorf("%w: EXTERNAL_SERVICE_CONFLICT: refresh discovery for the changed external Web server service", ErrWebServerUnavailable)
 	}
 	return &c, nil
 }

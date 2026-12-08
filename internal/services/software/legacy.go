@@ -3,6 +3,7 @@ package software
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"oneinstack/app"
@@ -16,14 +17,15 @@ func inspectLegacyService(ctx context.Context, component string) (ComponentServi
 	if err != nil || row == nil {
 		return ComponentServiceProbe{}, false, err
 	}
+	probe := ComponentServiceProbe{Component: component, ServiceName: row.ServiceName, RecordedVersion: row.InstallVersion, Ownership: "external", PackageSource: legacyoneinstack.Origin, LoadState: "unknown", ActiveState: "unknown", AvailableActions: []string{}}
 	c, err := legacyoneinstack.DecodeComponent(row.LegacyMetadata)
 	if err != nil {
-		return ComponentServiceProbe{}, true, err
+		return probe, true, errors.New("LEGACY_METADATA_UNAVAILABLE: refresh OneinStack discovery before controlling this external service")
 	}
-	probe := ComponentServiceProbe{Component: c.ID, ServiceName: c.Service, RecordedVersion: c.Version, RuntimeVersion: legacyoneinstack.RuntimeVersion(ctx, c), Ownership: "external", PackageSource: legacyoneinstack.Origin, AvailableActions: []string{}}
-	if c.Service == "" {
-		probe.LoadState = "not-found"
-		probe.ActiveState = "unknown"
+	probe.Component, probe.ServiceName, probe.BinaryPath = c.ID, c.Service, c.Binary
+	probe.RecordedVersion, probe.RuntimeVersion = c.Version, legacyoneinstack.RuntimeVersion(ctx, c)
+	if strings.TrimSpace(row.ServiceName) == "" || c.Service == "" || c.UnitIdentity == "" || row.ServiceName != c.Service {
+		probe.ServiceName = ""
 		return probe, true, nil
 	}
 	v, err := legacyoneinstack.VerifyService(ctx, c)
@@ -50,6 +52,9 @@ func (installer *Installer) legacyServiceAction(ctx context.Context, component, 
 	c, err := legacyoneinstack.DecodeComponent(row.LegacyMetadata)
 	if err != nil {
 		return "", true, err
+	}
+	if strings.TrimSpace(row.ServiceName) == "" || row.ServiceName != c.Service {
+		return "", true, errors.New("EXTERNAL_SERVICE_CONFLICT: service identity has not been verified")
 	}
 	v, err := legacyoneinstack.VerifyService(ctx, c)
 	if err != nil {

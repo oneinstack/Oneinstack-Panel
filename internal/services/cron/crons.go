@@ -55,6 +55,14 @@ type activeExecution struct {
 	reason      string
 }
 
+// ScheduleValidationError is safe to expose for this one input field; other
+// cron errors may contain database paths or execution configuration.
+type ScheduleValidationError struct {
+	Reason string
+}
+
+func (e *ScheduleValidationError) Error() string { return "invalid cron schedule: " + e.Reason }
+
 type CronService struct {
 	cron   *cron.Cron
 	parser cron.Parser
@@ -179,11 +187,11 @@ func (cs *CronService) validateJob(job *models.CronJob) error {
 	}
 	schedules := splitSchedules(job.Schedule)
 	if len(schedules) == 0 || len(schedules) > 10 {
-		return errors.New("task must contain between 1 and 10 schedules")
+		return &ScheduleValidationError{Reason: "task must contain between 1 and 10 schedules"}
 	}
 	for _, schedule := range schedules {
 		if _, err := cs.parser.Parse(schedule); err != nil {
-			return fmt.Errorf("invalid cron expression %q: %w", schedule, err)
+			return &ScheduleValidationError{Reason: err.Error()}
 		}
 	}
 	if job.TimeoutSeconds == 0 {

@@ -1,5 +1,76 @@
 package input
 
+import (
+	"encoding/json"
+	"strings"
+)
+
+// ContainerEnvironment accepts explicit Docker KEY=VALUE entries as well as
+// the Panel's object form. Bare keys must not inherit the Panel's environment.
+type ContainerEnvironment map[string]string
+
+type ContainerEnvironmentError struct{}
+
+func (*ContainerEnvironmentError) Error() string {
+	return "environment 必须是字符串对象或 KEY=VALUE 字符串数组，键不能重复"
+}
+
+func (e *ContainerEnvironment) UnmarshalJSON(data []byte) error {
+	data = json.RawMessage(strings.TrimSpace(string(data)))
+	if string(data) == "null" {
+		*e = nil
+		return nil
+	}
+	if len(data) > 0 && data[0] == '{' {
+		decoder := json.NewDecoder(strings.NewReader(string(data)))
+		if _, err := decoder.Token(); err != nil {
+			return &ContainerEnvironmentError{}
+		}
+		result := make(ContainerEnvironment)
+		for decoder.More() {
+			token, err := decoder.Token()
+			key, ok := token.(string)
+			if err != nil || !ok {
+				return &ContainerEnvironmentError{}
+			}
+			if _, duplicate := result[key]; duplicate {
+				return &ContainerEnvironmentError{}
+			}
+			var raw json.RawMessage
+			if decoder.Decode(&raw) != nil {
+				return &ContainerEnvironmentError{}
+			}
+			var value string
+			if string(raw) == "null" || json.Unmarshal(raw, &value) != nil {
+				return &ContainerEnvironmentError{}
+			}
+			result[key] = value
+		}
+		if _, err := decoder.Token(); err != nil {
+			return &ContainerEnvironmentError{}
+		}
+		*e = result
+		return nil
+	}
+	var entries []string
+	if json.Unmarshal(data, &entries) != nil {
+		return &ContainerEnvironmentError{}
+	}
+	result := make(ContainerEnvironment, len(entries))
+	for _, entry := range entries {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || key == "" {
+			return &ContainerEnvironmentError{}
+		}
+		if _, duplicate := result[key]; duplicate {
+			return &ContainerEnvironmentError{}
+		}
+		result[key] = value
+	}
+	*e = result
+	return nil
+}
+
 type ContainerCreateRequest struct {
 	Name          string                 `json:"name"`
 	Image         string                 `json:"image"`
@@ -23,7 +94,7 @@ type ContainerCreateRequest struct {
 	MemoryLimit   *int64                 `json:"memoryLimit,omitempty"` // Compatibility alias, in MB.
 	Memory        *int64                 `json:"memory,omitempty"`      // Compatibility alias, in MB.
 	Labels        map[string]string      `json:"labels,omitempty"`
-	Environment   map[string]string      `json:"environment,omitempty"`
+	Environment   ContainerEnvironment   `json:"environment,omitempty"`
 }
 
 type ContainerPortMapping struct {

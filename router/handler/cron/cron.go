@@ -153,8 +153,7 @@ func AddCron(c *gin.Context) {
 		return
 	}
 	if err := service.AddJob(job); err != nil {
-		appErr := core.WrapError(err, core.ErrBadRequest, cronAddErrorMessage(taskType))
-		core.HandleError(c, appErr)
+		handleCronWriteError(c, err, cronAddErrorMessage(taskType))
 		return
 	}
 	core.HandleSuccess(c, job)
@@ -214,8 +213,7 @@ func UpdateCron(c *gin.Context) {
 		return
 	}
 	if err := service.UpdateJob(uint(param.ID), updateData); err != nil {
-		appErr := core.WrapError(err, core.ErrBadRequest, cronUpdateErrorMessage(taskType))
-		core.HandleError(c, appErr)
+		handleCronWriteError(c, err, cronUpdateErrorMessage(taskType))
 		return
 	}
 	core.HandleSuccess(c, nil)
@@ -241,6 +239,17 @@ func cronAddErrorMessage(taskType string) string {
 		return "创建安全模板任务失败"
 	}
 	return "创建计划任务失败"
+}
+
+func handleCronWriteError(c *gin.Context, err error, message string) {
+	var scheduleErr *cron.ScheduleValidationError
+	if errors.As(err, &scheduleErr) {
+		appErr := core.NewErrorWithDetail(core.ErrBadRequest, "计划任务时间表达式无效", "schedule："+scheduleErr.Reason+"；支持五段，或在五段前加秒：分(0–59)、时(0–23)、日(1–31)、月(1–12)、星期(0–6)")
+		appErr.Field = "schedule"
+		core.HandleError(c, appErr)
+		return
+	}
+	core.HandleError(c, core.WrapError(err, core.ErrBadRequest, message))
 }
 
 func cronUpdateErrorMessage(taskType string) string {

@@ -896,6 +896,22 @@ func componentServiceStatusesFor(
 				definition.Component,
 				status.RecordedVersion,
 			)
+			if installed.Origin == models.SoftwareOriginOneinstackScript {
+				status.ManagedInstalled = false
+				status.RuntimeOwnership = "external"
+				status.PackageSource = models.SoftwareOriginOneinstackScript
+				if probeErr != nil || len(probe.AvailableActions) == 0 {
+					status.ServiceName, status.BinaryPath = probe.ServiceName, probe.BinaryPath
+					status.RuntimeVersion = probe.RuntimeVersion
+					status.LoadState, status.ActiveState = probe.LoadState, probe.ActiveState
+					status.AvailableActions = []string{}
+					status.CanReload, status.CanConfigure, status.SwitchAvailable = false, false, false
+					status.ProbeErrorCode, status.ProbeError = softwareService.ClassifyServiceProbeError(probeErr)
+					status.ProtectionWarning = "外部组件的服务归属尚未验证，请重新扫描接管；原有程序和数据保持不变"
+					result[index] = status
+					return
+				}
+			}
 			if definition.Component == "redis" {
 				actual, found, actualErr := softwareService.InspectHostService(probeCtx, definition)
 				if actualErr == nil && found {
@@ -909,7 +925,7 @@ func componentServiceStatusesFor(
 					}
 				}
 			}
-			if probeErr == nil && (definition.Component == "nginx" || definition.Component == "openresty" || definition.Component == "tengine") {
+			if probeErr == nil && installed.Origin != models.SoftwareOriginOneinstackScript && (definition.Component == "nginx" || definition.Component == "openresty" || definition.Component == "tengine") {
 				actualDefinition := definition
 				if probe.ServiceName != "" {
 					actualDefinition.ServiceName = probe.ServiceName

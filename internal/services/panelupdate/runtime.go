@@ -67,9 +67,17 @@ func (s SystemdController) Stop(ctx context.Context) error {
 }
 
 func (s SystemdController) Start(ctx context.Context) error {
+	// A repaired or rolled-back binary must also recover a unit whose previous
+	// crash exhausted systemd's start limit. Only reset this Panel unit.
+	_, resetErr := s.runner().Run(ctx, Command{
+		Name: "systemctl", Args: []string{"reset-failed", s.unit()},
+	})
 	_, err := s.runner().Run(ctx, Command{
 		Name: "systemctl", Args: []string{"start", s.unit()},
 	})
+	if err != nil && resetErr != nil {
+		return fmt.Errorf("reset Panel start limit failed: %v; start Panel: %w", resetErr, err)
+	}
 	return err
 }
 

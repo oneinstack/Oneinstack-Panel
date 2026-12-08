@@ -590,7 +590,11 @@ func (installer *Installer) RefreshInstalledRuntimeVersion(ctx context.Context, 
 	if component == "php" {
 		query = query.Where("install_version = ? OR version = ?", version, version)
 	}
-	result := query.Updates(map[string]interface{}{"runtime_version": runtimeVersion})
+	values := map[string]interface{}{"runtime_version": runtimeVersion}
+	if probe.Ownership != "external" && serviceNamePattern.MatchString(strings.TrimSpace(probe.ServiceName)) {
+		values["service_name"] = strings.TrimSpace(probe.ServiceName)
+	}
+	result := query.Updates(values)
 	if result.Error != nil {
 		return "", result.Error
 	}
