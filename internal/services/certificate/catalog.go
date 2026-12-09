@@ -659,6 +659,11 @@ func (catalog *Catalog) bind(ctx context.Context, id string, websiteID int64, fo
 		} else {
 			return err
 		}
+		if tx.Migrator().HasColumn(&models.CertificateBinding{}, "force_http_s") {
+			if err := tx.Model(&models.CertificateBinding{}).Where("id = ?", binding.ID).UpdateColumn("force_http_s", forceHTTPS).Error; err != nil {
+				return err
+			}
+		}
 		legacy := &models.Certificate{ID: uuid.NewString(), WebsiteID: websiteID, ManagedID: record.ID, Provider: record.Provider, Email: record.Email, Domains: record.Domains, DirectoryURL: record.DirectoryURL, ChallengeType: record.ChallengeType, DNSAccountID: record.DNSAccountID, CertificatePath: record.CertificatePath, PrivateKeyPath: record.PrivateKeyPath, SerialNumber: record.SerialNumber, Issuer: record.Issuer, Status: models.CertificateStatusActive, AutoRenew: record.AutoRenew, RenewBeforeDays: record.RenewBeforeDays, ForceHTTPS: forceHTTPS, NotBefore: record.NotBefore, NotAfter: record.NotAfter, LastRenewAt: record.LastRenewAt, NextRenewAt: record.NextRenewAt, LastError: record.LastError, CreatedAt: now, UpdatedAt: now}
 		var current models.Certificate
 		if err := tx.Where("website_id = ?", websiteID).First(&current).Error; err == nil {
@@ -688,13 +693,26 @@ func (catalog *Catalog) Unbind(ctx context.Context, id string, websiteID int64) 
 	if err := catalog.db.Where("managed_certificate_id = ? AND website_id = ? AND status = ?", id, websiteID, BindingStatusActive).First(&binding).Error; err != nil {
 		return err
 	}
+	var sites int64
+	if err := catalog.db.Model(&models.Website{}).Where("id = ?", websiteID).Count(&sites).Error; err != nil {
+		return err
+	}
+	if sites == 0 {
+		// The site's configuration was already removed. Clear only its stale
+		// binding, without asking a Web runtime to operate on a nonexistent site.
+		return catalog.db.Delete(&binding).Error
+	}
 	rollback, err := catalog.deployer.Disable(ctx, websiteID)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
 	if err := catalog.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&binding).Updates(map[string]any{"status": BindingStatusDisabled, "updated_at": now}).Error; err != nil {
+		changes := map[string]any{"status": BindingStatusDisabled, "force_https": false, "updated_at": now}
+		if tx.Migrator().HasColumn(&models.CertificateBinding{}, "force_http_s") {
+			changes["force_http_s"] = false
+		}
+		if err := tx.Model(&binding).Updates(changes).Error; err != nil {
 			return err
 		}
 		return tx.Model(&models.Certificate{}).Where("website_id = ? AND managed_id = ?", websiteID, id).Updates(map[string]any{"status": models.CertificateStatusDisabled, "auto_renew": false, "force_https": false}).Error

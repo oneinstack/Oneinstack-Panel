@@ -210,6 +210,11 @@ func TestStorageConnection(c *gin.Context) {
 }
 
 func handleStorageOperationError(c *gin.Context, err error, code core.ErrorCode, message string) {
+	var fieldError *core.AppError
+	if errors.As(err, &fieldError) {
+		core.HandleError(c, fieldError)
+		return
+	}
 	var mysqlErr *mysqlDriver.MySQLError
 	if errors.As(err, &mysqlErr) {
 		if mysqlErr.Number == 1102 || mysqlErr.Number == 1059 ||
@@ -381,6 +386,11 @@ func GetRedisKeys(c *gin.Context) {
 	}
 	data, err := storage.RedisKeyList(&req)
 	if err != nil {
+		var fieldError *core.AppError
+		if errors.As(err, &fieldError) {
+			core.HandleError(c, fieldError)
+			return
+		}
 		handleStorageOperationError(c, err, core.ErrInternalError, "查询 Redis 键列表失败")
 		return
 	}

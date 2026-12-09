@@ -1,6 +1,8 @@
 package access
 
 var operationPermissions = map[string]string{
+	"redis.key.set":                   PermissionDatabaseWrite,
+	"redis.key.delete":                PermissionDatabaseWrite,
 	"website.create":                  PermissionWebsiteWrite,
 	"website.update":                  PermissionWebsiteWrite,
 	"website.settings.update":         PermissionWebsiteWrite,

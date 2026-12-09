@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"oneinstack/app"
 	"oneinstack/internal/models"
 	"oneinstack/internal/services"
@@ -12,6 +13,7 @@ import (
 	"oneinstack/router/output"
 	"oneinstack/utils"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -538,7 +540,22 @@ func DeleteLibrary(param *input.DeleteLibraryParam) error {
 	if err := op.DeleteLibrary(&library); err != nil {
 		return err
 	}
-	return app.DB().Delete(&models.Library{}, library.ID).Error
+	if err := app.DB().Delete(&models.Library{}, library.ID).Error; err != nil {
+		return err
+	}
+	// Empty bookkeeping directories can be removed after DROP succeeds. Never
+	// remove retained backups or recurse into this directory on database deletion.
+	root := strings.TrimSpace(os.Getenv("ONEINSTACK_DATABASE_BACKUP_DIR"))
+	if root == "" {
+		root = filepath.Join(app.GetBasePath(), "backups", "database")
+	}
+	directory := filepath.Join(root, strconv.FormatInt(library.ID, 10))
+	if info, err := os.Lstat(directory); err == nil && info.IsDir() {
+		if err := os.Remove(directory); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("database %d removed; backup directory retained: %v", library.ID, err)
+		}
+	}
+	return nil
 }
 
 func TestConnection(param *input.AddParam) error {

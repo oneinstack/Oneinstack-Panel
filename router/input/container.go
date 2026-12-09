@@ -191,9 +191,10 @@ type ContainerImagePullRequest struct {
 }
 
 type ContainerImageTagRequest struct {
-	Reference   string `json:"reference" binding:"required"`
-	RemoveOther bool   `json:"removeOther"`
-	Confirm     bool   `json:"confirm"`
+	Reference   string  `json:"reference" binding:"required"`
+	Tag         *string `json:"tag,omitempty"`
+	RemoveOther bool    `json:"removeOther"`
+	Confirm     bool    `json:"confirm"`
 }
 
 type ContainerImagePushRequest struct {

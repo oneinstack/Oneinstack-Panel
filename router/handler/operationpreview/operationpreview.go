@@ -34,6 +34,7 @@ import (
 	"oneinstack/internal/services/scriptregistry"
 	softwareService "oneinstack/internal/services/software"
 	"oneinstack/internal/services/softwaretask"
+	storageservice "oneinstack/internal/services/storage"
 	systemservice "oneinstack/internal/services/system"
 	"oneinstack/internal/services/website"
 	controlledjobhandler "oneinstack/router/handler/cron"
@@ -59,6 +60,85 @@ type websiteSettingsUpdatePayload struct {
 	ID        int64                   `json:"id"`
 	WebsiteID int64                   `json:"websiteId"`
 	Settings  website.WebsiteSettings `json:"settings"`
+	patch     json.RawMessage
+}
+
+func (request *websiteSettingsUpdatePayload) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == nil {
+		return core.NewFieldError(core.ErrBadRequest, "网站设置必须为 JSON 对象", "settings")
+	}
+	if value, ok := raw["id"]; ok {
+		if err := json.Unmarshal(value, &request.ID); err != nil {
+			return err
+		}
+	}
+	if value, ok := raw["websiteId"]; ok {
+		if err := json.Unmarshal(value, &request.WebsiteID); err != nil {
+			return err
+		}
+	}
+	fields := map[string]json.RawMessage{}
+	if value, ok := raw["settings"]; ok {
+		if err := json.Unmarshal(value, &fields); err != nil || fields == nil {
+			return core.NewFieldError(core.ErrBadRequest, "settings 必须为对象", "settings")
+		}
+	}
+	knownJSON, _ := json.Marshal(website.WebsiteSettings{})
+	var known map[string]json.RawMessage
+	_ = json.Unmarshal(knownJSON, &known)
+	for key, value := range raw {
+		if key == "id" || key == "websiteId" || key == "revision" || key == "settings" {
+			continue
+		}
+		if _, ok := known[key]; !ok {
+			return core.NewFieldError(core.ErrBadRequest, "未知网站设置字段："+key, key)
+		}
+		if _, exists := fields[key]; exists {
+			return core.NewFieldError(core.ErrBadRequest, "请勿同时在顶层与 settings 提交同一字段", key)
+		}
+		fields[key] = value
+	}
+	for key := range fields {
+		if _, ok := known[key]; !ok {
+			return core.NewFieldError(core.ErrBadRequest, "未知网站设置字段："+key, "settings."+key)
+		}
+	}
+	if len(fields) == 0 {
+		return core.NewFieldError(core.ErrBadRequest, "请提供要修改的 settings 字段", "settings")
+	}
+	for _, key := range []string{"proxy_rules", "redirects", "bindings"} {
+		value, ok := fields[key]
+		if !ok || string(value) == "null" {
+			continue
+		}
+		var rules []map[string]json.RawMessage
+		if err := json.Unmarshal(value, &rules); err != nil {
+			return err
+		}
+		for _, rule := range rules {
+			if rule == nil {
+				return core.NewFieldError(core.ErrBadRequest, "规则必须为对象", "settings."+key)
+			}
+			if _, supplied := rule["enabled"]; !supplied {
+				rule["enabled"] = json.RawMessage("true")
+			}
+		}
+		fields[key], _ = json.Marshal(rules)
+	}
+	request.patch, _ = json.Marshal(fields)
+	return json.Unmarshal(request.patch, &request.Settings)
+}
+
+func (request *websiteSettingsUpdatePayload) mergeSettings(current website.WebsiteSettings) {
+	if len(request.patch) == 0 {
+		return
+	}
+	_ = json.Unmarshal(request.patch, &current)
+	request.Settings = current
 }
 
 type websiteConfigUpdatePayload struct {
@@ -478,6 +558,11 @@ func Preview(c *gin.Context) {
 	}
 	document, resourceVersion, err := buildDocument(c.Request.Context(), operation, payload)
 	if err != nil {
+		var fieldError *core.AppError
+		if errors.As(err, &fieldError) {
+			core.HandleError(c, fieldError)
+			return
+		}
 		if operation == "artifact.cleanup" && handleArtifactCleanupError(c, err) {
 			return
 		}
@@ -1407,7 +1492,18 @@ func Execute(c *gin.Context) {
 		core.HandleError(c, err)
 		return
 	}
-	result, err := executeOperation(c.Request.Context(), operation, payload, userID, auditservice.RemoteIP(c.Request))
+	if operation == "redis.key.set" || operation == "redis.key.delete" {
+		_, current, err := buildDocument(c.Request.Context(), operation, payload)
+		if err != nil {
+			writeExecutionError(c, err)
+			return
+		}
+		if current != resourceVersion {
+			writeConsumeError(c, previewservice.ErrRequestChanged)
+			return
+		}
+	}
+	result, err := executeOperation(c.Request.Context(), operation, payload, userID, auditservice.RemoteIP(c.Request), resourceVersion)
 	if err != nil {
 		writeExecutionError(c, err)
 		return
@@ -2200,6 +2296,26 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		Rollback:  previewservice.Rollback{Supported: true, Summary: "执行失败时由对应业务事务或任务流程尝试恢复"},
 	}
 	switch operation {
+	case "redis.key.set", "redis.key.delete":
+		var request storageservice.RedisKeyRequest
+		if err := json.Unmarshal(payload, &request); err != nil {
+			return document, "", err
+		}
+		request.Delete = operation == "redis.key.delete"
+		if err := request.Validate(); err != nil {
+			return document, "", err
+		}
+		version, err := storageservice.PreviewRedisMutation(ctx, request)
+		if err != nil {
+			return document, "", err
+		}
+		document.Review = previewservice.Review{Required: true, RiskLevel: "high", Reason: "将修改 Redis 中的指定键，执行前再次校验键版本"}
+		document.Actions = []previewservice.Action{{Type: "database", Name: "Redis 指定键操作", DisplayCommand: "通过数据库任务执行固定类型的 Redis 键操作"}}
+		document.EffectiveValues = []previewservice.EffectiveValue{{Key: "db", Value: strconv.Itoa(request.DB)}, {Key: "key", Value: request.Key}, {Key: "value", Sensitive: true, Source: "用户输入，任务参数加密保存"}}
+		document.Impact.ModifyDatabase = true
+		document.Rollback = previewservice.Rollback{Supported: false, Summary: "操作完成后不能自动撤销，请确认键及逻辑库"}
+		return document, version, nil
+
 	case "process.terminate":
 		var plan systemservice.ProcessTerminationPlan
 		if err := json.Unmarshal(payload, &plan); err != nil {
@@ -2346,6 +2462,11 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		if err != nil {
 			return previewservice.Document{}, "", err
 		}
+		current, err := service.GetSettings(id)
+		if err != nil {
+			return previewservice.Document{}, "", err
+		}
+		request.mergeSettings(current.Settings)
 		change, err := service.PreviewSettingsUpdate(id, request.Settings)
 		if err != nil {
 			return previewservice.Document{}, "", err
@@ -2966,8 +3087,21 @@ func normalizeWebsiteCreatePayload(payload json.RawMessage) (json.RawMessage, er
 	return result, nil
 }
 
-func executeOperation(ctx context.Context, operation string, payload json.RawMessage, userID int64, requestIP string) (gin.H, error) {
+func executeOperation(ctx context.Context, operation string, payload json.RawMessage, userID int64, requestIP, resourceVersion string) (gin.H, error) {
 	switch operation {
+	case "redis.key.set", "redis.key.delete":
+		var request storageservice.RedisKeyRequest
+		if err := json.Unmarshal(payload, &request); err != nil {
+			return nil, err
+		}
+		request.Delete = operation == "redis.key.delete"
+		request.ConnectionRevision = strings.Split(resourceVersion, "|")[0]
+		task, err := storageservice.QueueRedisMutation(ctx, request, userID)
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"task": task, "taskId": task.ID, "status": task.Status}, nil
+
 	case "process.terminate":
 		var plan systemservice.ProcessTerminationPlan
 		if err := json.Unmarshal(payload, &plan); err != nil {
@@ -3071,6 +3205,7 @@ func executeOperation(ctx context.Context, operation string, payload json.RawMes
 		if err != nil {
 			return nil, err
 		}
+		request.mergeSettings(before.Settings)
 		if err := service.EnsureWebsiteOwnerActive(&before.Website); err != nil {
 			return nil, err
 		}
@@ -3600,6 +3735,11 @@ func writeFirewallCollisionError(c *gin.Context, err error) bool {
 }
 
 func writeExecutionError(c *gin.Context, err error) {
+	var fieldError *core.AppError
+	if errors.As(err, &fieldError) {
+		core.HandleError(c, fieldError)
+		return
+	}
 	if strings.HasPrefix(err.Error(), "NGINX_MIGRATION_UNSUPPORTED: ") {
 		appErr := core.NewError(core.ErrConflict, strings.TrimPrefix(err.Error(), "NGINX_MIGRATION_UNSUPPORTED: "))
 		appErr.StableCode = "NGINX_MIGRATION_UNSUPPORTED"

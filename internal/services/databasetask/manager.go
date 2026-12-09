@@ -332,7 +332,14 @@ func (m *Manager) run(item queuedTask) {
 	report := func(progress int, message string) {
 		m.report(task.ID, progress, message)
 	}
-	if task.Operation == "backup" {
+	if task.Operation == "redis.set" || task.Operation == "redis.delete" {
+		operator, ok := m.operator.(RedisMutationOperator)
+		if !ok {
+			err = errors.New("Redis 键任务执行器不可用")
+		} else {
+			err = operator.MutateRedisKey(ctx, task.MutationCiphertext)
+		}
+	} else if task.Operation == "backup" {
 		err = m.runBackup(ctx, &task, logFile, report)
 	} else {
 		err = m.runRestore(ctx, &task, logFile, report)
@@ -362,6 +369,9 @@ func (m *Manager) run(item queuedTask) {
 func classifyDatabaseTaskError(operation string, err error) (string, string) {
 	if err == nil {
 		return "", ""
+	}
+	if operation == "redis.set" || operation == "redis.delete" {
+		return "REDIS_KEY_OPERATION_FAILED", err.Error()
 	}
 	lower := strings.ToLower(err.Error())
 	stage := databaseTaskErrorStage(operation, lower)
@@ -617,13 +627,14 @@ func (m *Manager) report(taskID string, progress int, message string) {
 func (m *Manager) finish(taskID, status, code, message string) error {
 	now := time.Now().UTC()
 	updates := map[string]any{
-		"status":        status,
-		"progress":      100,
-		"message":       message,
-		"error_code":    code,
-		"error_message": "",
-		"finished_at":   now,
-		"heartbeat_at":  now,
+		"status":              status,
+		"progress":            100,
+		"message":             message,
+		"error_code":          code,
+		"error_message":       "",
+		"finished_at":         now,
+		"heartbeat_at":        now,
+		"mutation_ciphertext": "",
 	}
 	if status != models.DatabaseTaskStatusSucceeded {
 		updates["error_message"] = message
@@ -671,13 +682,14 @@ func (m *Manager) reconcileInterruptedTasks() error {
 		if err := tx.Model(&models.DatabaseTask{}).
 			Where("status IN ?", models.ActiveDatabaseTaskStatuses()).
 			Updates(map[string]any{
-				"status":        models.DatabaseTaskStatusInterrupted,
-				"progress":      100,
-				"message":       "Panel 重启，数据库任务已中断",
-				"error_code":    "PANEL_RESTARTED",
-				"error_message": "Panel 重启，数据库任务已中断",
-				"finished_at":   now,
-				"heartbeat_at":  now,
+				"status":              models.DatabaseTaskStatusInterrupted,
+				"progress":            100,
+				"message":             "Panel 重启，数据库任务已中断",
+				"mutation_ciphertext": "",
+				"error_code":          "PANEL_RESTARTED",
+				"error_message":       "Panel 重启，数据库任务已中断",
+				"finished_at":         now,
+				"heartbeat_at":        now,
 			}).Error; err != nil {
 			return fmt.Errorf("reconcile interrupted database tasks: %w", err)
 		}

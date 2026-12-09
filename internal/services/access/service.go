@@ -8,6 +8,7 @@ import (
 
 	"oneinstack/internal/crypto"
 	"oneinstack/internal/models"
+	"oneinstack/utils"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -810,6 +811,9 @@ func (service *Service) CreateUser(username, password string, isAdmin bool, role
 	if username == "" {
 		return nil, errors.New("username is required")
 	}
+	if err := utils.ValidatePassword(password); err != nil {
+		return nil, err
+	}
 	hashed, err := crypto.HashPassword(password)
 	if err != nil {
 		return nil, err
@@ -1005,6 +1009,9 @@ func countSuperAdmins(tx *gorm.DB) (int64, error) {
 func (service *Service) ResetUserPassword(userID int64, password string) error {
 	if service.db == nil {
 		return errors.New("database is not initialized")
+	}
+	if err := utils.ValidatePassword(password); err != nil {
+		return err
 	}
 	hashed, err := crypto.HashPassword(password)
 	if err != nil {

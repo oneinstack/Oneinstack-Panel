@@ -183,8 +183,30 @@ func (s *Service) List(param *input.IptablesRuleParam) (*services.PaginatedResul
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	state := backendState{}
+	for _, rule := range result.Data {
+		if rule.State == 1 {
+			state = s.detectBackend(ctx)
+			break
+		}
+	}
 	for index := range result.Data {
 		normalizeStoredRule(&result.Data[index])
+		rule := &result.Data[index]
+		rule.ApplicationState = "disabled"
+		if rule.State == 1 {
+			rule.ApplicationState = "pending"
+			if state.Enabled && state.Name == rule.Backend {
+				rule.Applied = s.ruleExists(ctx, rule, state)
+				if rule.Applied {
+					rule.ApplicationState = "applied"
+				} else {
+					rule.ApplicationState = "unverified"
+				}
+			}
+		}
 	}
 	return result, nil
 }
@@ -227,6 +249,11 @@ func (s *Service) addLocked(ctx context.Context, rule *models.IptablesRule) erro
 		}
 		if err := s.runOperations(ctx, rule.Backend, operations); err != nil {
 			return fmt.Errorf("应用防火墙规则失败: %w", err)
+		}
+		if !s.ruleExists(ctx, rule, state) {
+			s.rollbackOperations(ctx, operations)
+			_ = s.persist(ctx, rule.Backend)
+			return errors.New("未确认新规则已持久化并生效，未保存启用状态")
 		}
 	}
 	if err := s.db.Create(rule).Error; err != nil {
@@ -460,7 +487,10 @@ func (s *Service) setRuleStateLocked(ctx context.Context, id int64, enabled bool
 		target = 1
 	}
 	if rule.State == target {
-		return nil
+		state := s.detectBackend(ctx)
+		if !enabled || (state.Name == rule.Backend && s.ruleExists(ctx, &rule, state)) {
+			return nil
+		}
 	}
 	if enabled && rule.ExpiresAt != nil && !rule.ExpiresAt.After(time.Now()) {
 		return validationError("过期规则不能重新启用，请先修改过期时间")
@@ -487,6 +517,14 @@ func (s *Service) setRuleStateLocked(ctx context.Context, id int64, enabled bool
 	}
 	if err := s.runOperations(ctx, persistBackend, run); err != nil {
 		return fmt.Errorf("更新系统规则状态失败: %w", err)
+	}
+	if enabled {
+		state := s.detectBackend(ctx)
+		if !s.ruleExists(ctx, &rule, state) {
+			s.rollbackOperations(ctx, run)
+			_ = s.persist(ctx, persistBackend)
+			return errors.New("防火墙未确认规则已持久化并生效，规则状态未更新")
+		}
 	}
 	if err := s.db.Model(&models.IptablesRule{}).Where("id = ?", id).Update("state", target).Error; err != nil {
 		s.rollbackOperations(ctx, run)
@@ -651,6 +689,11 @@ func (s *Service) SetEnabled(ctx context.Context, enabled bool, confirmation str
 		return validationError("关闭防火墙需要输入确认文本 " + DisableConfirmation)
 	}
 	if enabled {
+		bootEnabled := false
+		if state.Name == BackendFirewalld {
+			_, err := s.runner.Run(ctx, "systemctl", "is-enabled", "--quiet", "firewalld")
+			bootEnabled = err == nil
+		}
 		if state.RepairRequired {
 			return fmt.Errorf("%w: firewalld 配置校验失败，请先运行修复任务", ErrUnsupported)
 		}
@@ -680,6 +723,11 @@ func (s *Service) SetEnabled(ctx context.Context, enabled bool, confirmation str
 		activeState.Enabled = true
 		if err := s.reconcileEnabledRules(ctx, activeState); err != nil {
 			stopErr := s.toggleBackend(ctx, state.Name, false)
+			if bootEnabled && state.Name == BackendFirewalld {
+				if _, restoreErr := s.runner.Run(ctx, "systemctl", "enable", "firewalld"); restoreErr != nil {
+					stopErr = errors.Join(stopErr, restoreErr)
+				}
+			}
 			if len(created) > 0 {
 				s.rollbackOperations(ctx, operations)
 				for _, rule := range created {
@@ -892,26 +940,64 @@ func (s *Service) ruleExists(ctx context.Context, rule *models.IptablesRule, sta
 		if len(operations) == 0 {
 			return false
 		}
-		args := append([]string{}, operations[0].args...)
-		for index, argument := range args {
-			switch {
-			case argument == "--add-rule":
-				args[index] = "--query-rule"
-			case strings.HasPrefix(argument, "--add-rich-rule="):
-				args[index] = "--query-rich-rule=" + strings.TrimPrefix(argument, "--add-rich-rule=")
+		for _, operation := range operations {
+			args := append([]string{}, operation.args...)
+			for index, argument := range args {
+				switch {
+				case argument == "--add-rule":
+					args[index] = "--query-rule"
+				case strings.HasPrefix(argument, "--add-rich-rule="):
+					args[index] = "--query-rich-rule=" + strings.TrimPrefix(argument, "--add-rich-rule=")
+				}
+			}
+			query := func(queryArgs []string) bool {
+				_, err := s.runner.Run(ctx, command, queryArgs...)
+				if err == nil {
+					return true
+				}
+				// A public port rule also protects the entry port even if it
+				// was not created using the Panel's rich-rule representation.
+				if rule.Protected && rule.Protocol == "tcp" && rule.IPs == "0.0.0.0/0" && !strings.ContainsAny(rule.Ports, ",-") {
+					fallback := []string{"--query-port=" + rule.Ports + "/tcp"}
+					for _, arg := range queryArgs {
+						if arg == "--permanent" {
+							fallback = append([]string{arg}, fallback...)
+						}
+					}
+					_, err = s.runner.Run(ctx, command, fallback...)
+					return err == nil
+				}
+				return false
+			}
+			if !query(args) {
+				return false
+			}
+			if state.Enabled {
+				runtimeArgs := []string{}
+				for _, arg := range args {
+					if arg != "--permanent" {
+						runtimeArgs = append(runtimeArgs, arg)
+					}
+				}
+				if !query(runtimeArgs) {
+					return false
+				}
 			}
 		}
-		_, err := s.runner.Run(ctx, command, args...)
-		return err == nil
+		return true
 	case BackendIPTables:
 		operations := iptablesRuleOperations(rule)
 		if len(operations) == 0 {
 			return false
 		}
-		args := append([]string{}, operations[0].args...)
-		args[0] = "-C"
-		_, err := s.runner.Run(ctx, "iptables", args...)
-		return err == nil
+		for _, operation := range operations {
+			args := append([]string{}, operation.args...)
+			args[0] = "-C"
+			if _, err := s.runner.Run(ctx, "iptables", args...); err != nil {
+				return false
+			}
+		}
+		return true
 	default:
 		return false
 	}
@@ -987,10 +1073,36 @@ func (s *Service) toggleBackend(ctx context.Context, backend string, enabled boo
 		return err
 	case BackendFirewalld:
 		action := "stop"
+		bootEnabled := false
 		if enabled {
+			_, probeErr := s.runner.Run(ctx, "systemctl", "is-enabled", "--quiet", "firewalld")
+			bootEnabled = probeErr == nil
+			if _, err := s.runner.Run(ctx, "systemctl", "enable", "firewalld"); err != nil {
+				return err
+			}
 			action = "start"
 		}
 		_, err := s.runner.Run(ctx, "systemctl", action, "firewalld")
+		if err != nil {
+			if enabled && !bootEnabled {
+				_, restoreErr := s.runner.Run(ctx, "systemctl", "disable", "firewalld")
+				err = errors.Join(err, restoreErr)
+			}
+			return err
+		}
+		if enabled {
+			_, err = s.runner.Run(ctx, "firewall-cmd", "--state")
+			if err != nil {
+				_, stopErr := s.runner.Run(ctx, "systemctl", "stop", "firewalld")
+				err = errors.Join(err, stopErr)
+				if !bootEnabled {
+					_, restoreErr := s.runner.Run(ctx, "systemctl", "disable", "firewalld")
+					err = errors.Join(err, restoreErr)
+				}
+			}
+		} else {
+			_, err = s.runner.Run(ctx, "systemctl", "disable", "firewalld")
+		}
 		return err
 	default:
 		return fmt.Errorf("%w: iptables 后端不支持从面板整体启停", ErrUnsupported)

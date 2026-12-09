@@ -39,6 +39,7 @@ func (p *QueryParam) UnmarshalJSON(data []byte) error {
 		Remark   string          `json:"remark"`
 		Type     string          `json:"type"`
 		RDB      json.RawMessage `json:"r_db"`
+		DB       json.RawMessage `json:"db"`
 		Name     string          `json:"name"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -55,6 +56,21 @@ func (p *QueryParam) UnmarshalJSON(data []byte) error {
 		Remark:   raw.Remark,
 		Type:     raw.Type,
 		Name:     raw.Name,
+	}
+	if len(raw.RDB) == 0 || string(raw.RDB) == "null" {
+		raw.RDB = raw.DB
+	} else if len(raw.DB) != 0 {
+		var alternate QueryParam
+		if err := json.Unmarshal([]byte(`{"r_db":`+string(raw.DB)+`}`), &alternate); err != nil {
+			return err
+		}
+		var canonical QueryParam
+		if err := json.Unmarshal([]byte(`{"r_db":`+string(raw.RDB)+`}`), &canonical); err != nil {
+			return err
+		}
+		if alternate.RDB != canonical.RDB {
+			return fmt.Errorf("db 与 r_db 必须一致")
+		}
 	}
 	if len(raw.RDB) == 0 || string(raw.RDB) == "null" {
 		return nil

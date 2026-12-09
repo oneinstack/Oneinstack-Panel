@@ -1030,6 +1030,9 @@ func renderWebsiteSettings(
 	if site != nil && strings.EqualFold(site.Type, "proxy") {
 		rendered.PHPBackend = "unix:/dev/shm/php-cgi.sock"
 	}
+	if rootDir == "" && strings.TrimSpace(settings.RunningDirectory) != "" {
+		return renderedWebsiteSettings{}, &WebsiteSettingsFieldError{Field: "settings.running_directory", Err: errors.New("当前站点没有本地网站根目录，不能设置运行子目录；反代目标请配置 proxy_rules")}
+	}
 	if rootDir != "" && strings.TrimSpace(settings.RunningDirectory) != "" {
 		runningRoot, err := managedRunningDirectory(rootDir, settings.RunningDirectory)
 		if err != nil {
@@ -1178,24 +1181,24 @@ func renderExtraLocations(rootDir string, settings WebsiteSettings) (string, err
 			strings.TrimSuffix(path, "/"), directory, settings.DefaultDocuments,
 		))
 	}
-	for _, redirect := range settings.Redirects {
+	for index, redirect := range settings.Redirects {
 		if !redirect.Enabled {
 			continue
 		}
 		path, err := validateLocationPath(redirect.Source)
 		if err != nil {
-			return "", fmt.Errorf("重定向: %w", err)
+			return "", &WebsiteSettingsFieldError{Field: fmt.Sprintf("settings.redirects[%d].source", index), Err: err}
 		}
 		if _, exists := seen[path]; exists {
 			return "", fmt.Errorf("路径 %s 被重复配置", path)
 		}
 		seen[path] = struct{}{}
 		if redirect.Status != 301 && redirect.Status != 302 && redirect.Status != 307 && redirect.Status != 308 {
-			return "", errors.New("重定向状态码只能是 301、302、307 或 308")
+			return "", &WebsiteSettingsFieldError{Field: fmt.Sprintf("settings.redirects[%d].status", index), Err: errors.New("重定向状态码只能是 301、302、307 或 308")}
 		}
 		target, err := validateRedirectTarget(redirect.Target)
 		if err != nil {
-			return "", err
+			return "", &WebsiteSettingsFieldError{Field: fmt.Sprintf("settings.redirects[%d].target", index), Err: err}
 		}
 		blocks = append(blocks, fmt.Sprintf(
 			"    location = %s {\n        return %d %s;\n    }", path, redirect.Status, target,

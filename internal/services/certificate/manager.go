@@ -556,6 +556,16 @@ func (manager *Manager) SubmitManagedBind(managedID string, websiteID int64, for
 	if err := manager.db.First(&website, "id = ?", websiteID).Error; err != nil {
 		return nil, err
 	}
+	if validator, ok := manager.currentDeployer().(interface {
+		ValidateBinding(context.Context, int64) error
+	}); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := validator.ValidateBinding(ctx, websiteID)
+		cancel()
+		if err != nil {
+			return nil, &RequestValidationError{Field: "websiteId", Message: SafeCertificateErrorDetail(err)}
+		}
+	}
 	return manager.submit(&models.CertificateTask{
 		Operation: models.CertificateTaskOperationBind, WebsiteID: website.ID, WebsiteName: website.Name,
 		ManagedID: certificate.ID, CertificateID: certificate.ID, Domains: certificate.Domains,
@@ -1306,6 +1316,10 @@ func certificateBindStageErrorDetail(err *certificateBindStageError) string {
 // into actionable text without exposing absolute paths or raw lower-level
 // errors through task APIs.
 func SafeCertificateErrorDetail(err error) string {
+	var safe interface{ SafeErrorDetail(error) string }
+	if errors.As(err, &safe) {
+		return safe.SafeErrorDetail(err)
+	}
 	var validation *RequestValidationError
 	if errors.As(err, &validation) {
 		return validation.Message

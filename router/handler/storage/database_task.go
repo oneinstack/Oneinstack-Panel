@@ -151,24 +151,51 @@ func RestoreDatabaseBackup(c *gin.Context) {
 }
 
 func ListDatabaseTasks(c *gin.Context) {
+	options := databasetask.ListOptions{
+		LibraryID: 0, Operation: c.Query("operation"), Status: c.Query("status"),
+		Page: positiveQueryInt(c, "page", 1), PageSize: positiveQueryInt(c, "pageSize", 20),
+	}
+	options.LibraryID, _ = strconv.ParseInt(c.Query("libraryId"), 10, 64)
+	if c.Request.Method == http.MethodPost && c.Request.ContentLength != 0 {
+		var request struct {
+			LibraryID *int64  `json:"libraryId"`
+			Operation *string `json:"operation"`
+			Status    *string `json:"status"`
+			Page      *int    `json:"page"`
+			PageSize  *int    `json:"pageSize"`
+		}
+		if err := c.ShouldBindJSON(&request); err != nil {
+			core.HandleError(c, core.NewError(core.ErrBadRequest, "数据库任务查询参数必须为 JSON 对象"))
+			return
+		}
+		if request.LibraryID != nil {
+			options.LibraryID = *request.LibraryID
+		}
+		if request.Operation != nil {
+			options.Operation = *request.Operation
+		}
+		if request.Status != nil {
+			options.Status = *request.Status
+		}
+		if request.Page != nil {
+			options.Page = *request.Page
+		}
+		if request.PageSize != nil {
+			options.PageSize = *request.PageSize
+		}
+	}
+	if options.LibraryID < 0 || options.Page < 1 || options.PageSize < 1 {
+		core.HandleError(c, core.NewError(core.ErrBadRequest, "libraryId 不能为负数，page 与 pageSize 必须为正整数"))
+		return
+	}
 	manager, ok := databaseManagerForRequest(c)
 	if !ok {
 		return
 	}
-	page := positiveQueryInt(c, "page", 1)
-	pageSize := positiveQueryInt(c, "pageSize", 20)
-	libraryID, _ := strconv.ParseInt(c.Query("libraryId"), 10, 64)
 	userID, _ := middleware.AuthenticatedUserID(c)
 	access, _ := middleware.UserAccess(c)
-	result, err := manager.ListTasks(databasetask.ListOptions{
-		LibraryID:   libraryID,
-		Operation:   c.Query("operation"),
-		Status:      c.Query("status"),
-		RequestedBy: userID,
-		IncludeAll:  canReadAllDatabaseTasks(access),
-		Page:        page,
-		PageSize:    pageSize,
-	})
+	options.RequestedBy, options.IncludeAll = userID, canReadAllDatabaseTasks(access)
+	result, err := manager.ListTasks(options)
 	if err != nil {
 		handleDatabaseTaskError(c, err, "读取数据库任务失败")
 		return

@@ -58,16 +58,19 @@ func legacyMetadataCurrent(db *gorm.DB, report *legacyoneinstack.Report) bool {
 	accepted := make(map[string]bool)
 	for _, component := range report.Components {
 		var row models.Software
-		if err := db.Where("installed = ? AND (`key` = ? OR component = ?)", true, component.Key, component.ID).
+		if err := db.Where("installed = ? AND (component = ? OR ((component = '' OR component IS NULL) AND `key` = ?))", true, component.ID, component.Key).
 			Order("install_time DESC, id DESC").First(&row).Error; err != nil {
 			return false
 		}
 		if row.Origin != legacyoneinstack.Origin {
+			if row.Origin == "" && row.InstalledPackageVersion == "" {
+				return false
+			}
 			continue
 		}
 		stored, err := legacyoneinstack.DecodeComponent(row.LegacyMetadata)
 		if err != nil || !reflect.DeepEqual(stored, component) || row.ServiceName != component.Service ||
-			row.Component != component.ID || row.RuntimeGroup != component.RuntimeGroup {
+			row.Component != component.ID || row.RuntimeGroup != component.RuntimeGroup || row.RuntimeVersion != component.Version {
 			return false
 		}
 		accepted[component.ID] = true

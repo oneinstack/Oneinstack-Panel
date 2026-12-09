@@ -589,7 +589,7 @@ func openWebsiteTaskTestDB(t *testing.T) *gorm.DB {
 		&models.DatabaseTask{},
 		&models.DatabaseBackup{},
 		&models.DatabaseOperationLock{},
-		&models.Certificate{},
+		&models.Certificate{}, &models.CertificateBinding{},
 		&models.CertificateTask{},
 		&models.CertificateOperationLock{},
 		&models.WebsiteTask{},

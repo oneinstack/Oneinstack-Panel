@@ -23,28 +23,31 @@ const (
 // DatabaseTask stores the durable state of a MySQL backup or restore
 // operation. Filesystem paths are deliberately excluded from API responses.
 type DatabaseTask struct {
-	CrossDatabase   bool       `json:"crossDatabase" gorm:"not null;default:false"`
-	TargetRevision  string     `json:"-" gorm:"size:64"`
-	ID              string     `json:"id" gorm:"primaryKey;size:36"`
-	Operation       string     `json:"operation" gorm:"size:16;not null"`
-	LibraryID       int64      `json:"libraryId" gorm:"not null;index:idx_database_task_library_created"`
-	DatabaseName    string     `json:"databaseName" gorm:"size:64;not null"`
-	SourceBackupID  string     `json:"sourceBackupId,omitempty" gorm:"size:36;index"`
-	ResultBackupID  string     `json:"resultBackupId,omitempty" gorm:"size:36;index"`
-	SafetyBackupID  string     `json:"safetyBackupId,omitempty" gorm:"size:36;index"`
-	Status          string     `json:"status" gorm:"size:32;not null;index:idx_database_task_status_created"`
-	Progress        int        `json:"progress" gorm:"not null;default:0"`
-	Message         string     `json:"message" gorm:"size:512"`
-	ErrorCode       string     `json:"errorCode,omitempty" gorm:"size:64"`
-	ErrorMessage    string     `json:"errorMessage,omitempty" gorm:"size:1024"`
-	RequestedBy     int64      `json:"requestedBy" gorm:"not null;index:idx_database_task_user_created"`
-	CancelRequested bool       `json:"cancelRequested" gorm:"not null;default:false"`
-	LogPath         string     `json:"-" gorm:"size:1024"`
-	StartedAt       *time.Time `json:"startedAt,omitempty"`
-	HeartbeatAt     *time.Time `json:"heartbeatAt,omitempty"`
-	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
-	CreatedAt       time.Time  `json:"createdAt" gorm:"index:idx_database_task_library_created,priority:2;index:idx_database_task_status_created,priority:2;index:idx_database_task_user_created,priority:2"`
-	UpdatedAt       time.Time  `json:"updatedAt"`
+	ConnectionID       int64      `json:"connectionId,omitempty"`
+	RedisDB            int        `json:"redisDb,omitempty"`
+	MutationCiphertext string     `json:"-" gorm:"type:text"`
+	CrossDatabase      bool       `json:"crossDatabase" gorm:"not null;default:false"`
+	TargetRevision     string     `json:"-" gorm:"size:64"`
+	ID                 string     `json:"id" gorm:"primaryKey;size:36"`
+	Operation          string     `json:"operation" gorm:"size:16;not null"`
+	LibraryID          int64      `json:"libraryId" gorm:"not null;index:idx_database_task_library_created"`
+	DatabaseName       string     `json:"databaseName" gorm:"size:64;not null"`
+	SourceBackupID     string     `json:"sourceBackupId,omitempty" gorm:"size:36;index"`
+	ResultBackupID     string     `json:"resultBackupId,omitempty" gorm:"size:36;index"`
+	SafetyBackupID     string     `json:"safetyBackupId,omitempty" gorm:"size:36;index"`
+	Status             string     `json:"status" gorm:"size:32;not null;index:idx_database_task_status_created"`
+	Progress           int        `json:"progress" gorm:"not null;default:0"`
+	Message            string     `json:"message" gorm:"size:512"`
+	ErrorCode          string     `json:"errorCode,omitempty" gorm:"size:64"`
+	ErrorMessage       string     `json:"errorMessage,omitempty" gorm:"size:1024"`
+	RequestedBy        int64      `json:"requestedBy" gorm:"not null;index:idx_database_task_user_created"`
+	CancelRequested    bool       `json:"cancelRequested" gorm:"not null;default:false"`
+	LogPath            string     `json:"-" gorm:"size:1024"`
+	StartedAt          *time.Time `json:"startedAt,omitempty"`
+	HeartbeatAt        *time.Time `json:"heartbeatAt,omitempty"`
+	FinishedAt         *time.Time `json:"finishedAt,omitempty"`
+	CreatedAt          time.Time  `json:"createdAt" gorm:"index:idx_database_task_library_created,priority:2;index:idx_database_task_status_created,priority:2;index:idx_database_task_user_created,priority:2"`
+	UpdatedAt          time.Time  `json:"updatedAt"`
 }
 
 func (DatabaseTask) TableName() string {
@@ -72,7 +75,7 @@ func (DatabaseBackup) TableName() string {
 }
 
 type DatabaseOperationLock struct {
-	LibraryID   int64     `json:"-" gorm:"primaryKey"`
+	LibraryID   int64     `json:"-" gorm:"primaryKey;autoIncrement:false"`
 	TaskID      string    `json:"-" gorm:"size:36;not null;uniqueIndex"`
 	AcquiredAt  time.Time `json:"-"`
 	HeartbeatAt time.Time `json:"-"`

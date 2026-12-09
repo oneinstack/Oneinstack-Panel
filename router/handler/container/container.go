@@ -1257,6 +1257,10 @@ func TagImage(c *gin.Context) {
 		badRequest(c, err)
 		return
 	}
+	if request.Tag != nil {
+		core.HandleError(c, core.NewFieldError(core.ErrInvalidParameter, "新镜像标签应填写 reference 字段，请移除 tag 字段", "tag"))
+		return
+	}
 	ctx, cancel := requestContext(c)
 	defer cancel()
 	if err := service.TagImage(ctx, c.Param("id"), request.Reference, request.RemoveOther, request.Confirm); err != nil {

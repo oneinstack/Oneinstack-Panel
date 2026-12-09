@@ -16,6 +16,11 @@ import (
 	"oneinstack/router/middleware"
 )
 
+func isUploadOffsetError(err error) bool {
+	var offsetError *filemanager.UploadOffsetError
+	return errors.As(err, &offsetError)
+}
+
 func chunkUploadLimit() int64 {
 	limit := app.ONE_CONFIG.System.FileChunkUploadMaxBytes
 	if limit <= 0 {
@@ -40,7 +45,16 @@ func UploadChunk(c *gin.Context) {
 		core.HandleError(c, core.NewError(core.ErrBadRequest, "size 和 offset 必须是字节数整数"))
 		return
 	}
-	request := filemanager.UploadRequest{ID: c.PostForm("uploadId"), Path: c.PostForm("path"), Name: c.PostForm("name"), Size: size, Offset: offset, UserID: userID}
+	overwrite := false
+	if value := c.PostForm("overwrite"); value != "" {
+		var err error
+		overwrite, err = strconv.ParseBool(value)
+		if err != nil {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "overwrite 必须为布尔值", "overwrite"))
+			return
+		}
+	}
+	request := filemanager.UploadRequest{ID: c.PostForm("uploadId"), Path: c.PostForm("path"), Name: c.PostForm("name"), Size: size, Offset: offset, UserID: userID, Overwrite: overwrite}
 	manager, ok := managerForRequest(c)
 	if !ok {
 		return

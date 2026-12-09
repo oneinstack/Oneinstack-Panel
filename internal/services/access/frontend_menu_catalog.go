@@ -62,6 +62,7 @@ func builtinFrontendButtonDefinitions() []builtinButtonDefinition {
 		item("database.remote.read", "远程数据库-查看"),
 	)
 	add(PermissionDatabaseWrite,
+		item("database.redis.write", "Redis-修改键"),
 		item("database.mysql.create", "MySQL-添加数据库"),
 		item("database.mysql.account.update", "MySQL-修改密码"),
 		item("database.mysql.backup", "MySQL-备份"),

@@ -52,6 +52,7 @@ type archiveDatabase struct {
 }
 
 type archiveManifest struct {
+	ContentScope    string                          `json:"contentScope,omitempty"`
 	RootMissing     bool                            `json:"rootMissing,omitempty"`
 	Schema          int                             `json:"schema"`
 	CreatedAt       time.Time                       `json:"createdAt"`
@@ -105,6 +106,9 @@ func buildArchiveWithRootState(
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("read Nginx configuration: %w", err)
 	}
+	if (rootPath == "" || rootMissing) && len(config) == 0 {
+		return nil, 0, "", errors.New("站点没有可备份的本地目录或有效配置，无法创建空备份")
+	}
 	if err := os.MkdirAll(filepath.Dir(destination), 0750); err != nil {
 		return nil, 0, "", err
 	}
@@ -127,12 +131,16 @@ func buildArchiveWithRootState(
 	}
 	tarWriter := tar.NewWriter(gzipWriter)
 	manifest := &archiveManifest{
-		Schema: archiveSchema, CreatedAt: time.Now().UTC(), RootMissing: rootMissing,
-		Website: *site, WebsiteSettings: settings, NginxConfig: string(config),
+		ContentScope: "files-and-configuration",
+		Schema:       archiveSchema, CreatedAt: time.Now().UTC(), RootMissing: rootMissing,
+		Website: *site, WebsiteSettings: settings, NginxConfig: string(config), Files: []archiveFile{},
 		LegacyMetadata: site.LegacyMetadata, PreservedConfig: site.PreservedConfig,
 	}
 	if rootMissing {
 		manifest.Schema = archiveConfigOnlySchema
+	}
+	if rootPath == "" || rootMissing {
+		manifest.ContentScope = "configuration-only"
 	}
 	var totalBytes int64
 	fileCount := 0

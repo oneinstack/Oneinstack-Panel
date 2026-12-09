@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"oneinstack/core"
 	"oneinstack/internal/models"
 	"sort"
 	"strconv"
@@ -148,6 +149,15 @@ func (s *RedisOP) GetPaginatedKeyInfo(ctx context.Context, db int, pattern strin
 	}
 	client := s.clientForDB(db)
 	defer client.Close()
+	if db < 0 {
+		return nil, core.NewFieldError(core.ErrBadRequest, "r_db 不能小于 0", "r_db")
+	}
+	if configuration, err := s.DB.ConfigGet(ctx, "databases").Result(); err == nil {
+		count, _ := strconv.Atoi(configuration["databases"])
+		if count > 0 && db >= count {
+			return nil, core.NewFieldError(core.ErrBadRequest, fmt.Sprintf("r_db 必须在 0 到 %d 之间", count-1), "r_db")
+		}
+	}
 	for {
 		keys, nextCursor, err := client.Scan(ctx, cursor, pattern, 500).Result()
 		if err != nil {

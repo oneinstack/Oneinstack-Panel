@@ -52,7 +52,9 @@ func normalizeRule(rule *models.IptablesRule, panelPort int) (normalizedRule, er
 	}
 	if result.RuleType != "port" {
 		result.Direction = "in"
-		result.Protocol = "all"
+		if result.Protocol == "" {
+			result.Protocol = "all"
+		}
 		rule.Ports = ""
 	}
 	if result.Direction != "in" && result.Direction != "out" {
@@ -90,10 +92,10 @@ func normalizeRule(rule *models.IptablesRule, panelPort int) (normalizedRule, er
 		return normalizedRule{}, validationError("单条规则展开后不能超过 100 个 IP/端口组合")
 	}
 	if result.Direction == "in" && result.Strategy == "deny" &&
-		result.Protocol == "all" && containsAllIPv4(result.IPs) {
+		(result.Protocol == "all" || len(result.Ports) == 0) && containsAllIPv4(result.IPs) {
 		return normalizedRule{}, validationError("不能创建会阻断全部 IPv4 入站流量的规则")
 	}
-	if result.Direction == "in" && result.Strategy == "deny" &&
+	if result.RuleType == "port" && result.Direction == "in" && result.Strategy == "deny" &&
 		(result.Protocol == "tcp" || result.Protocol == "udp") &&
 		portSetContains(result.Ports, panelPort) {
 		return normalizedRule{}, validationError(fmt.Sprintf("不能创建会封禁面板端口 %d 的入站规则", panelPort))

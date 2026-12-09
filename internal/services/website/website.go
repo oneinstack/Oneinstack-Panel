@@ -1363,6 +1363,9 @@ func (service *Service) deleteFromSnapshot(ctx context.Context, id int64, delete
 		if err := tx.Delete(&models.Certificate{}, "website_id = ?", id).Error; err != nil {
 			return err
 		}
+		if err := tx.Delete(&models.CertificateBinding{}, "website_id = ?", id).Error; err != nil {
+			return err
+		}
 		if err := tx.Delete(&models.WebsiteSetting{}, "website_id = ?", id).Error; err != nil {
 			return err
 		}

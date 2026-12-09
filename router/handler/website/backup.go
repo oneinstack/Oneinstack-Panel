@@ -192,7 +192,7 @@ func RestoreWebsiteBackup(c *gin.Context) {
 }
 
 func ListWebsiteTasks(c *gin.Context) {
-	manager, ok := websiteManagerForRequest(c)
+	manager, ok := websiteReaderForRequest(c)
 	if !ok {
 		return
 	}
@@ -216,7 +216,7 @@ func ListWebsiteTasks(c *gin.Context) {
 }
 
 func GetWebsiteTask(c *gin.Context) {
-	manager, ok := websiteManagerForRequest(c)
+	manager, ok := websiteReaderForRequest(c)
 	if !ok {
 		return
 	}
@@ -255,7 +255,7 @@ func CancelWebsiteTask(c *gin.Context) {
 }
 
 func GetWebsiteTaskLog(c *gin.Context) {
-	manager, ok := websiteManagerForRequest(c)
+	manager, ok := websiteReaderForRequest(c)
 	if !ok {
 		return
 	}
@@ -287,7 +287,7 @@ func GetWebsiteTaskLog(c *gin.Context) {
 }
 
 func ListWebsiteBackups(c *gin.Context) {
-	manager, ok := websiteManagerForRequest(c)
+	manager, ok := websiteReaderForRequest(c)
 	if !ok {
 		return
 	}
@@ -309,7 +309,7 @@ func ListWebsiteBackups(c *gin.Context) {
 }
 
 func DownloadWebsiteBackup(c *gin.Context) {
-	manager, ok := websiteManagerForRequest(c)
+	manager, ok := websiteReaderForRequest(c)
 	if !ok {
 		return
 	}
@@ -383,4 +383,20 @@ func positiveWebsiteQueryInt(c *gin.Context, key string, fallback int) int {
 		return fallback
 	}
 	return value
+}
+
+func websiteReaderForRequest(c *gin.Context) (*websitetask.Manager, bool) {
+	if app.DB() == nil {
+		core.HandleError(c, core.NewError(core.ErrTaskServiceUnavailable, "网站任务数据库不可用"))
+		return nil, false
+	}
+	backupRoot := strings.TrimSpace(os.Getenv("ONEINSTACK_WEBSITE_BACKUP_DIR"))
+	if backupRoot == "" {
+		backupRoot = filepath.Join(app.GetBasePath(), "backups", "website")
+	}
+	logRoot := strings.TrimSpace(os.Getenv("ONEINSTACK_WEBSITE_TASK_LOG_DIR"))
+	if logRoot == "" {
+		logRoot = filepath.Join(app.GetBasePath(), "logs", "website")
+	}
+	return websitetask.NewReader(app.DB(), backupRoot, logRoot), true
 }

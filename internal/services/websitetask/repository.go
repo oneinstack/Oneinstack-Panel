@@ -43,8 +43,21 @@ type LogChunk struct {
 	EOF        bool   `json:"eof"`
 }
 
+// NewReader exposes persisted tasks/backups while their Web runtime is absent
+// or under repair. Read operations do not start workers or recover tasks.
+func NewReader(db *gorm.DB, backupRoot, logRoot string) *Manager {
+	return &Manager{db: db, backupRoot: filepath.Clean(backupRoot), logRoot: filepath.Clean(logRoot)}
+}
+
+func (m *Manager) validateReader() error {
+	if m == nil || m.db == nil {
+		return errors.New("website task database is not initialized")
+	}
+	return nil
+}
+
 func (m *Manager) GetTask(taskID string) (*models.WebsiteTask, error) {
-	if err := m.Start(); err != nil {
+	if err := m.validateReader(); err != nil {
 		return nil, err
 	}
 	var task models.WebsiteTask
@@ -55,7 +68,7 @@ func (m *Manager) GetTask(taskID string) (*models.WebsiteTask, error) {
 }
 
 func (m *Manager) ListTasks(options ListOptions) (*TaskList, error) {
-	if err := m.Start(); err != nil {
+	if err := m.validateReader(); err != nil {
 		return nil, err
 	}
 	options.Page, options.PageSize = normalizePage(options.Page, options.PageSize)
@@ -89,7 +102,7 @@ func (m *Manager) ListTasks(options ListOptions) (*TaskList, error) {
 }
 
 func (m *Manager) ListBackups(websiteID, createdBy int64, includeAll bool, page, pageSize int) (*BackupList, error) {
-	if err := m.Start(); err != nil {
+	if err := m.validateReader(); err != nil {
 		return nil, err
 	}
 	page, pageSize = normalizePage(page, pageSize)
@@ -117,7 +130,7 @@ func (m *Manager) ListBackups(websiteID, createdBy int64, includeAll bool, page,
 }
 
 func (m *Manager) GetBackup(backupID string) (*models.WebsiteBackup, error) {
-	if err := m.Start(); err != nil {
+	if err := m.validateReader(); err != nil {
 		return nil, err
 	}
 	var backup models.WebsiteBackup

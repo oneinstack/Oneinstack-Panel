@@ -232,6 +232,8 @@ func (m *Manager) DeleteBackup(backupID string) error {
 	if err := os.Remove(tombstone); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("delete database backup file: %w", err)
 	}
+	// Only remove an empty managed directory; other retained backups remain.
+	_ = os.Remove(filepath.Dir(path))
 	return nil
 }
 

@@ -48,6 +48,15 @@ func (runner *fakeWebsiteFirewallRunner) Run(
 	if call == "ufw status" {
 		return []byte("Status: active"), nil
 	}
+	if call == "ufw show added" {
+		var rules []string
+		for _, command := range runner.commands {
+			if strings.HasPrefix(command, "ufw allow ") || strings.HasPrefix(command, "ufw deny ") {
+				rules = append(rules, command)
+			}
+		}
+		return []byte(strings.Join(rules, "\n")), nil
+	}
 	return nil, nil
 }
 
@@ -506,7 +515,7 @@ func openWebsiteTestDB(t *testing.T) *gorm.DB {
 		&models.WebsiteSetting{},
 		&models.WebsiteTrafficDaily{},
 		&models.WebsiteTrafficCursor{},
-		&models.Certificate{},
+		&models.Certificate{}, &models.CertificateBinding{},
 		&models.CertificateTask{},
 		&models.CertificateOperationLock{},
 	); err != nil {

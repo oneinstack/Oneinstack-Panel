@@ -13,6 +13,7 @@ import (
 	"oneinstack/internal/services/componentstate"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const MigrationUnavailableNotice = "脚本接管组件可控制已验证的服务，并通过卸载预览保留数据卸载；升级和模板配置需先迁移为受管组件。"
@@ -130,11 +131,12 @@ func Import(ctx context.Context, db *gorm.DB, report *Report, taskID string) err
 		}
 		for _, c := range report.Components {
 			var existing models.Software
-			err := tx.Where("installed = ? AND (`key` = ? OR component = ?)", true, c.Key, c.ID).Order("install_time DESC, id DESC").First(&existing).Error
+			err := tx.Where("installed = ? AND (component = ? OR ((component = '' OR component IS NULL) AND `key` = ?))", true, c.ID, c.Key).
+				Order(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN service_name = ? THEN 0 ELSE 1 END, install_time DESC, id DESC", Vars: []any{c.Service}}}).First(&existing).Error
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
-			if err == nil && existing.Origin != Origin {
+			if err == nil && existing.Origin != Origin && (existing.Origin != "" || existing.InstalledPackageVersion != "") {
 				report.Warnings = append(report.Warnings, "MANAGED_COMPONENT_SKIPPED: "+c.ID+" is already managed by Panel")
 				continue
 			}
@@ -145,6 +147,9 @@ func Import(ctx context.Context, db *gorm.DB, report *Report, taskID string) err
 				existing = models.Software{Key: c.Key, Component: c.ID, Name: c.Name, Version: c.Version, Type: "runtime", Origin: Origin, CatalogVisible: true, Installable: false, InstallTime: time.Now(), CreateTime: time.Now()}
 			}
 			existing.Installed = true
+			existing.Origin = Origin
+			existing.Component = c.ID
+			existing.Key = c.Key
 			existing.Status = models.Soft_Status_Suc
 			existing.InstallVersion = c.Version
 			existing.RuntimeVersion = c.Version
@@ -162,6 +167,24 @@ func Import(ctx context.Context, db *gorm.DB, report *Report, taskID string) err
 			// field. Script resources must never become install targets.
 			if err := tx.Model(&existing).UpdateColumn("installable", false).Error; err != nil {
 				return err
+			}
+			// Retire only duplicate adopted identities. Catalog versions and
+			// separately installed PHP services keep their own records.
+			if c.Service != "" {
+				var duplicates []models.Software
+				if err := tx.Where("id <> ? AND installed = ? AND component = ? AND origin = ? AND service_name = ?",
+					existing.Id, true, c.ID, Origin, c.Service).Find(&duplicates).Error; err != nil {
+					return err
+				}
+				for _, duplicate := range duplicates {
+					previous, err := DecodeComponent(duplicate.LegacyMetadata)
+					if err != nil || previous.Binary != c.Binary {
+						continue
+					}
+					if err := tx.Model(&duplicate).Updates(map[string]any{"installed": false, "status": models.Soft_Status_Default}).Error; err != nil {
+						return err
+					}
+				}
 			}
 			acceptedWeb[c.ID] = c.VhostDir != ""
 			report.ImportedComponents++

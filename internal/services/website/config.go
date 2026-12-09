@@ -796,6 +796,9 @@ func normalizeDomains(domainValue, fallbackName string) ([]string, int, error) {
 
 func normalizeDomainToken(value string) (string, int, error) {
 	value = strings.ToLower(strings.TrimSpace(value))
+	if strings.Contains(value, "_") {
+		return "", 0, fmt.Errorf("域名 %q 包含下划线（_）；网站主机名仅允许字母、数字、连字符（-）和点（.）", value)
+	}
 	if strings.ContainsAny(value, `/\;"'{}()`) {
 		return "", 0, fmt.Errorf("invalid website domain %q", value)
 	}

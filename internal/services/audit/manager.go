@@ -119,6 +119,23 @@ func ClearDefault(manager *Manager) {
 	defaultMu.Unlock()
 }
 
+// CheckAppendReady uses the same signed head prerequisite as Append without
+// writing an event or re-creating a missing security checkpoint.
+func (manager *Manager) CheckAppendReady() error {
+	if manager == nil {
+		return errors.New("audit manager is unavailable")
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	return manager.db.Transaction(func(tx *gorm.DB) error {
+		sequence, previous, err := loadChainHead(tx)
+		if err != nil {
+			return err
+		}
+		return manager.verifyStoredHead(tx, sequence, previous)
+	})
+}
+
 func NewRequestID() string {
 	return uuid.NewString()
 }

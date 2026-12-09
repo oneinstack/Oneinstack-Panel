@@ -1,6 +1,7 @@
 package website
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"oneinstack/internal/models"
@@ -8,6 +9,66 @@ import (
 	"sort"
 	"strings"
 )
+
+type certificateLayoutConflict struct{ line int }
+
+func (e *certificateLayoutConflict) Error() string { return e.SafeErrorDetail(e) }
+func (e *certificateLayoutConflict) Unwrap() error { return ErrWebsiteConflict }
+func (e *certificateLayoutConflict) SafeErrorDetail(error) string {
+	return fmt.Sprintf("第 %d 行存在同域名的多个或混用 HTTPS server 块，请在配置编辑器合并后再绑定；原配置保持不变", e.line)
+}
+
+// ValidateBinding checks ambiguous handwritten TLS layouts before queueing a
+// certificate deployment. A single same-domain TLS block remains reusable.
+func (deployer *CertificateDeployer) ValidateBinding(ctx context.Context, id int64) error {
+	site, err := deployer.service.Get(id)
+	if err != nil {
+		return err
+	}
+	if !nginxCompatible(deployer.service.Publisher.Engine) {
+		return nil
+	}
+	name, err := deployer.service.ConfigFile(site)
+	if err != nil {
+		return err
+	}
+	data, err := readBoundedFile(name, maxWebServerConfigBytes)
+	if err != nil {
+		return err
+	}
+	blocks, err := nginxServerBlocks(string(data))
+	if err != nil {
+		return err
+	}
+	domains, _, err := normalizeDomains(site.Domain, site.Name)
+	if err != nil {
+		return err
+	}
+	names := map[string]bool{}
+	for _, domain := range domains {
+		names[domain] = true
+	}
+	count := 0
+	for _, block := range blocks {
+		if !block.tls {
+			continue
+		}
+		matches := false
+		for _, domain := range strings.Fields(block.names) {
+			if names[domain] {
+				matches = true
+			}
+		}
+		if !matches {
+			continue
+		}
+		count++
+		if count > 1 || block.plain {
+			return &certificateLayoutConflict{line: 1 + strings.Count(string(data[:block.start]), "\n")}
+		}
+	}
+	return ctx.Err()
+}
 
 type nginxConfigToken struct {
 	text              string
@@ -215,7 +276,7 @@ func mergeCertificateBindingConfig(previous, rendered, current string) (string, 
 	for index := range actual {
 		if actual[index].tls && actual[index].names == target.names {
 			if existing != nil || actual[index].plain {
-				return "", false, fmt.Errorf("%w: 同域名 HTTPS 配置存在多个或混用的 server 块，请先合并监听配置", ErrWebsiteConflict)
+				return "", false, &certificateLayoutConflict{line: 1 + strings.Count(current[:actual[index].start], "\n")}
 			}
 			existing = &actual[index]
 		}

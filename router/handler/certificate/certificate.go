@@ -405,6 +405,10 @@ func catalogError(c *gin.Context, err error, message string) {
 		return
 	}
 	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "certificate is still bound") {
+		core.HandleError(c, core.NewFieldError(core.ErrConflict, "证书仍绑定网站，请先从证书详情解绑后再删除", "websiteId"))
+		return
+	}
 	if strings.Contains(lower, "used by") {
 		core.HandleError(c, core.NewErrorWithDetail(core.ErrConflict, "DNS 账号仍被有效证书使用，不能删除", certificateService.SafeCertificateErrorDetail(err)))
 		return

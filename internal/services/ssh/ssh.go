@@ -70,6 +70,11 @@ func OpenWebShell(
 	defer connection.Close()
 	connection.SetReadLimit(terminalReadLimit)
 	var writeMu sync.Mutex
+	closeAudit, err := terminalCommandAudit(command, session)
+	if err != nil {
+		return fmt.Errorf("prepare terminal command audit: %w", err)
+	}
+	defer closeAudit()
 
 	terminal, err := pty.StartWithAttrs(
 		command,
@@ -136,7 +141,7 @@ func OpenWebShell(
 				finish("invalid_input")
 				break
 			}
-			if recordErr := session.RecordInput(decoded, terminalInputVisible(terminal)); recordErr != nil {
+			if recordErr := session.RecordInput(decoded, false); recordErr != nil {
 				writeTerminalNotice(
 					connection,
 					&writeMu,
@@ -150,7 +155,7 @@ func OpenWebShell(
 				break
 			}
 		case websocket.BinaryMessage:
-			if recordErr := session.RecordInput(data, terminalInputVisible(terminal)); recordErr != nil {
+			if recordErr := session.RecordInput(data, false); recordErr != nil {
 				writeTerminalNotice(
 					connection,
 					&writeMu,

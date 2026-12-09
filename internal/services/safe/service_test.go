@@ -60,6 +60,15 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 			return []byte(output), nil
 		}
 	}
+	if joined == "ufw show added" {
+		var rules []string
+		for _, command := range f.commands {
+			if command.name == "ufw" && len(command.args) > 0 && (command.args[0] == "allow" || command.args[0] == "deny") {
+				rules = append(rules, strings.Join(command.args, " "))
+			}
+		}
+		return []byte(strings.Join(rules, "\n")), nil
+	}
 	if name == "ufw" && len(args) == 1 && args[0] == "status" {
 		if f.status == "" {
 			return []byte("Status: active"), nil
@@ -113,8 +122,8 @@ func TestNormalizeIPRuleUsesAllProtocolsAndRejectsGlobalDeny(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if normalized.Direction != "in" || normalized.Protocol != "all" || len(normalized.Ports) != 0 {
-		t.Fatalf("IP rule was not normalized as an inbound all-protocol rule: %#v", normalized)
+	if normalized.Direction != "in" || normalized.Protocol != "tcp" || len(normalized.Ports) != 0 {
+		t.Fatalf("IP rule did not preserve the explicitly requested inbound protocol: %#v", normalized)
 	}
 	global := rule
 	global.IPs = "0.0.0.0/0"

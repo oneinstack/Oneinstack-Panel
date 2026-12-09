@@ -87,6 +87,11 @@ func getTaskManager() (*softwaretask.Manager, error) {
 							return errors.New("CONFIG_REVISION_CONFLICT: Web runtime changed after confirmation; retry discovery")
 						}
 						reporter.OnActionComplete("precheck")
+						if request.Parameters["web-action"] != "log-rotation" {
+							if err := websiteService.ReconcileWebRuntimeMetadata(ctx, request.TaskID); err != nil {
+								return err
+							}
+						}
 						resolve := websiteService.DefaultService
 						if request.Parameters["web-action"] == "log-rotation" {
 							resolve = websiteService.InspectDefaultService

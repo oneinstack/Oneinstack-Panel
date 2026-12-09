@@ -98,7 +98,7 @@ type CertificateBinding struct {
 	ManagedCertificateID string     `json:"certificateId" gorm:"size:36;not null;uniqueIndex:idx_certificate_binding_target"`
 	WebsiteID            int64      `json:"websiteId" gorm:"not null;uniqueIndex:idx_certificate_binding_target"`
 	Status               string     `json:"status" gorm:"size:32;not null;index"`
-	ForceHTTPS           bool       `json:"forceHttps" gorm:"not null;default:false"`
+	ForceHTTPS           bool       `json:"forceHttps" gorm:"column:force_https;not null;default:false"`
 	LastError            string     `json:"lastError,omitempty" gorm:"size:1024"`
 	DeployedAt           *time.Time `json:"deployedAt,omitempty"`
 	CreatedAt            time.Time  `json:"createdAt"`

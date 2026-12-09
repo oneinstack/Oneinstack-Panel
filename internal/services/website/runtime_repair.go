@@ -12,12 +12,81 @@ import (
 	"strings"
 	"time"
 
+	"oneinstack/app"
 	"oneinstack/internal/models"
 	"oneinstack/internal/services/legacyoneinstack"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+// ReconcileWebRuntimeMetadata runs only inside the explicitly confirmed repair
+// task. Unit identity and executable must agree; an arbitrary existing path or
+// an installed flag alone is never sufficient to claim a runtime.
+func ReconcileWebRuntimeMetadata(ctx context.Context, taskID string) error {
+	server, err := DetectWebServer()
+	if err != nil {
+		return err
+	}
+	if server.ServiceName == "" || server.BinaryPath == "" || server.Version == "" {
+		return errors.New("EXTERNAL_SERVICE_CONFLICT: 当前 Web 服务缺少可验证的单元、二进制或版本")
+	}
+	var rows []models.Software
+	if err := app.DB().Where("installed = ? AND component = ? AND installed_package_version <> ''", true, server.Component).Order("install_time DESC,id DESC").Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.Origin == legacyoneinstack.Origin || server.ServiceName != webServiceName(server.Component) {
+			continue
+		}
+		values, err := systemctlShowProperties(server.ServiceName+".service", "LoadState", "ExecStart")
+		if err != nil || values["LoadState"] != "loaded" || canonicalPath(parseSystemdExecStartBinary(values["ExecStart"])) != canonicalPath(server.BinaryPath) {
+			return errors.New("EXTERNAL_SERVICE_CONFLICT: 当前 Web 单元的二进制归属未验证")
+		}
+		if row.InstallVersion != "" && row.InstallVersion != server.Version {
+			return errors.New("RUNTIME_VERSION_DRIFT: 当前 Web 版本与受管包记录不一致，请先显式迁移")
+		}
+		params := map[string]string{}
+		if row.RuntimeParamsJSON != "" {
+			if err := json.Unmarshal([]byte(row.RuntimeParamsJSON), &params); err != nil {
+				return errors.New("LEGACY_METADATA_UNAVAILABLE: 受管 Web 参数无法解析，未改动原记录")
+			}
+		}
+		params["install-dir"] = server.Prefix
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		return app.DB().WithContext(ctx).Model(&row).Updates(map[string]any{"service_name": server.ServiceName, "runtime_version": server.Version, "runtime_params": string(encoded)}).Error
+	}
+	report, err := legacyoneinstack.ScanInstalled(ctx, app.DB(), "")
+	if err != nil {
+		return err
+	}
+	components := report.Components[:0]
+	for _, component := range report.Components {
+		if component.ID != server.Component || canonicalPath(component.Binary) != canonicalPath(server.BinaryPath) || component.Service != server.ServiceName {
+			continue
+		}
+		if _, err := legacyoneinstack.VerifyService(ctx, component); err != nil {
+			return err
+		}
+		components = append(components, component)
+	}
+	if len(components) != 1 {
+		return errors.New("EXTERNAL_SERVICE_CONFLICT: 无法唯一确认当前 Web 组件，请先刷新发现并检查原脚本安装目录")
+	}
+	report.Components = components
+	sites := report.Sites[:0]
+	for _, site := range report.Sites {
+		if site.Engine == server.Component {
+			sites = append(sites, site)
+		}
+	}
+	report.Sites = sites
+	report.MissingComponents = nil
+	return legacyoneinstack.Import(ctx, app.DB(), report, taskID)
+}
 
 // WebRuntimeRevision is read-only. A queued repair must still target the same
 // executable, unit and main configuration that the administrator confirmed.

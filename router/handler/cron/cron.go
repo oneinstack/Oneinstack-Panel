@@ -3,6 +3,7 @@ package cron
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -165,13 +166,59 @@ func AddCron(c *gin.Context) {
 
 func UpdateCron(c *gin.Context) {
 	var param input.AddCronParam
-	if err := c.ShouldBindJSON(&param); err != nil {
+	if err := c.ShouldBindBodyWithJSON(&param); err != nil {
 		if strings.HasPrefix(err.Error(), "schedule:") {
 			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "schedule 必须为 Cron 表达式字符串或字符串数组", "schedule"))
 			return
 		}
 		appErr := core.WrapError(err, core.ErrBadRequest, "更新计划任务参数格式不正确")
 		core.HandleError(c, appErr)
+		return
+	}
+	if param.ID == 0 {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "请提供计划任务 id", "id"))
+		return
+	}
+	var existing models.CronJob
+	if err := app.DB().First(&existing, param.ID).Error; err != nil {
+		core.HandleError(c, core.NewFieldError(core.ErrNotFound, "计划任务不存在", "id"))
+		return
+	}
+	var supplied map[string]json.RawMessage
+	if err := c.ShouldBindBodyWithJSON(&supplied); err != nil {
+		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "计划任务必须为 JSON 对象"))
+		return
+	}
+	allowed := map[string]bool{}
+	for _, field := range []string{"id", "name", "command", "task_type", "taskType", "type", "template_id", "templateId", "template_params", "templateParams", "confirm_unsafe_shell", "confirmUnsafeShell", "schedule", "description", "enabled", "notify_on_failure", "notifyOnFailure", "timeout_seconds", "timeoutSeconds", "concurrency_policy", "concurrencyPolicy"} {
+		allowed[field] = true
+	}
+	for field := range supplied {
+		if !allowed[field] {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "不支持的计划任务字段："+field, field))
+			return
+		}
+	}
+	defaults, _ := json.Marshal(input.AddCronParam{ID: param.ID, Name: existing.Name, Command: existing.Command,
+		TaskType: existing.TaskType, TemplateID: existing.TemplateID, TemplateParams: existing.TemplateParams,
+		Schedule: strings.Split(existing.Schedule, ","), Description: existing.Description, Enabled: existing.Enabled,
+		NotifyOnFailure: existing.NotifyOnFailure, TimeoutSeconds: existing.TimeoutSeconds, ConcurrencyPolicy: existing.ConcurrencyPolicy})
+	var merged map[string]json.RawMessage
+	_ = json.Unmarshal(defaults, &merged)
+	for _, aliases := range [][]string{{"task_type", "taskType", "type"}, {"template_id", "templateId"}, {"template_params", "templateParams"}, {"notify_on_failure", "notifyOnFailure"}, {"timeout_seconds", "timeoutSeconds"}, {"concurrency_policy", "concurrencyPolicy"}} {
+		for _, alias := range aliases {
+			if _, ok := supplied[alias]; ok {
+				delete(merged, aliases[0])
+				break
+			}
+		}
+	}
+	for key, value := range supplied {
+		merged[key] = value
+	}
+	encoded, _ := json.Marshal(merged)
+	if err := json.Unmarshal(encoded, &param); err != nil {
+		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "计划任务更新字段格式不正确"))
 		return
 	}
 	taskType := normalizeCronTaskType(param.TaskType, param.TemplateID)

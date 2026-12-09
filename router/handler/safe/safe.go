@@ -155,12 +155,24 @@ func SetFirewallRuleState(c *gin.Context) {
 	}
 
 	service := safeservice.NewDefaultService()
+	ids := param.IDs
+	if param.ID > 0 {
+		ids = append(ids, param.ID)
+	}
+	if len(ids) == 0 {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "请提供 id 或 ids 指定规则", "ids"))
+		return
+	}
 	snapshot, err := beginFirewallSnapshot(c, service, "update")
 	if err != nil {
 		handleServiceError(c, err)
 		return
 	}
-	if err := service.SetRuleState(c.Request.Context(), param.ID, enabled); err != nil {
+	action := "disable"
+	if enabled {
+		action = "enable"
+	}
+	if _, err := service.Batch(c.Request.Context(), ids, action); err != nil {
 		_ = configsnapshot.Default().Mark(snapshot.ID, "failed", err.Error())
 		configsnapshotHandler.RecordAudit(c, snapshot, "failed", err.Error())
 		handleServiceError(c, err)
@@ -360,13 +372,23 @@ func RunAutoBlock(c *gin.Context) {
 
 // StopFirewall 保留历史路由名称，实际按 enabled 字段设置目标状态，不再执行不确定的 toggle。
 func StopFirewall(c *gin.Context) {
-	var param input.FirewallToggleParam
+	var param struct {
+		Enabled *bool  `json:"enabled"`
+		Confirm string `json:"confirm"`
+	}
 	if err := c.ShouldBindJSON(&param); err != nil {
 		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "防火墙停止参数格式不正确"))
 		return
 	}
+	enabled := false
+	if param.Enabled != nil {
+		enabled = *param.Enabled
+	} else if param.Confirm != safeservice.DisableConfirmation {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "历史 /safe/stop 请求需 confirm=DISABLE FIREWALL；启用请显式传 enabled=true", "confirm"))
+		return
+	}
 	if err := safeservice.NewDefaultService().SetEnabled(
-		c.Request.Context(), param.Enabled, param.Confirm,
+		c.Request.Context(), enabled, param.Confirm,
 	); err != nil {
 		handleServiceError(c, err)
 		return

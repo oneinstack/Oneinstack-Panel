@@ -1,6 +1,9 @@
 package input
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+)
 
 type IptablesRuleParam struct {
 	Q         string `json:"q"`
@@ -16,14 +19,30 @@ type FirewallToggleParam struct {
 	Confirm string `json:"confirm"`
 }
 
+func (p *FirewallToggleParam) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Enabled *bool  `json:"enabled"`
+		Confirm string `json:"confirm"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Enabled == nil {
+		return errors.New("enabled 必须显式提供 true 或 false")
+	}
+	p.Enabled, p.Confirm = *raw.Enabled, raw.Confirm
+	return nil
+}
+
 type FirewallPingParam struct {
 	Blocked bool `json:"blocked"`
 }
 
 type FirewallRuleStateParam struct {
-	ID      int64 `json:"id" binding:"required"`
-	Enabled *bool `json:"enabled"`
-	State   *int  `json:"state"`
+	ID      int64   `json:"id"`
+	IDs     []int64 `json:"ids"`
+	Enabled *bool   `json:"enabled"`
+	State   *int    `json:"state"`
 }
 
 type FirewallRuleBatchParam struct {

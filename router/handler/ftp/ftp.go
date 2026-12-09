@@ -214,8 +214,12 @@ func CreateFileOrDir(c *gin.Context) {
 	}
 
 	if input.Type == "file" {
-		if info, _, statErr := manager.Stat(input.Path); statErr == nil && info.IsDir() {
-			invalidField("path", "path 指向已有目录；请填写包含新文件名的完整目标路径")
+		if info, _, statErr := manager.Stat(input.Path); statErr == nil {
+			if info.IsDir() {
+				invalidField("path", "path 指向已有目录；请填写包含新文件名的完整目标路径")
+			} else {
+				handleFileError(c, fs.ErrExist, "目标文件已存在，请改名或编辑已有文件")
+			}
 			return
 		}
 	}
@@ -324,8 +328,16 @@ func UploadFile(c *gin.Context) {
 	}
 
 	virtualDir := c.PostForm("path")
+	legacyDir := c.PostForm("dir")
 	if strings.TrimSpace(virtualDir) == "" {
-		virtualDir = "/"
+		virtualDir = legacyDir
+	} else if strings.TrimSpace(legacyDir) != "" && pathpkg.Clean(virtualDir) != pathpkg.Clean(legacyDir) {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "path 与 dir 必须指向同一上传目录", "path"))
+		return
+	}
+	if strings.TrimSpace(virtualDir) == "" {
+		core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "请提供上传目录 path（兼容 dir）；不会默认上传到根目录", "path"))
+		return
 	}
 	manager, ok := managerForRequest(c)
 	if !ok {
@@ -351,8 +363,16 @@ func UploadFile(c *gin.Context) {
 		return
 	}
 	defer source.Close()
-
-	destination, err := manager.OpenFileRelative(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	overwrite := false
+	if value := c.PostForm("overwrite"); value != "" {
+		parsed, parseErr := strconv.ParseBool(value)
+		if parseErr != nil {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "overwrite 必须是 true 或 false", "overwrite"))
+			return
+		}
+		overwrite = parsed
+	}
+	written, err := manager.WriteUpload(manager.VirtualPath(target), source, fileHeader.Size, overwrite)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "上传目标父目录不存在或不是目录，请先创建目录或重新选择上传位置", "path"))
@@ -361,32 +381,6 @@ func UploadFile(c *gin.Context) {
 		}
 		return
 	}
-
-	keepFile := false
-	defer func() {
-		_ = destination.Close()
-		if !keepFile {
-			_ = manager.RemoveAll(manager.VirtualPath(target))
-		}
-	}()
-	written, err := io.Copy(destination, io.LimitReader(source, settings.uploadMaxBytes+1))
-	if err != nil {
-		handleFileError(c, err, "保存上传文件失败")
-		return
-	}
-	if written > settings.uploadMaxBytes {
-		handleFileError(c, fmt.Errorf("%w: upload exceeds %d bytes", filemanager.ErrInvalidPath, settings.uploadMaxBytes), fmt.Sprintf("上传文件超过上限 %d MB", settings.uploadMaxBytes>>20))
-		return
-	}
-	if err := destination.Sync(); err != nil {
-		handleFileError(c, err, "同步上传文件失败")
-		return
-	}
-	if err := destination.Close(); err != nil {
-		handleFileError(c, err, "关闭上传文件失败")
-		return
-	}
-	keepFile = true
 	core.HandleSuccess(c, gin.H{"path": manager.VirtualPath(target), "size": written})
 	finishFileOperation(c, "success", fmt.Sprintf("上传 %d 字节", written))
 }
@@ -395,7 +389,13 @@ func DownloadFile(c *gin.Context) {
 	var input struct {
 		Path string `json:"path" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&input); err != nil {
+	if c.Request.Method == http.MethodGet {
+		input.Path = c.Query("path")
+		if strings.TrimSpace(input.Path) == "" {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "请提供下载文件 path", "path"))
+			return
+		}
+	} else if err := c.ShouldBindJSON(&input); err != nil {
 		handleBadRequest(c, err, "文件下载参数格式不正确")
 		return
 	}
@@ -1111,6 +1111,12 @@ func handleFileError(c *gin.Context, err error, message string) {
 		valueString(requestID), valueString(action), category, fileErrorErrno(err),
 	)
 	switch {
+	case errors.Is(err, fs.ErrExist) && (action == "file.create" || action == "file.upload" || action == "file.upload.chunk"):
+		core.HandleError(c, core.NewFieldError(core.ErrConflict, "目标已存在；请改名，或明确选择 overwrite=true 覆盖上传", "path"))
+	case isUploadOffsetError(err):
+		var offsetError *filemanager.UploadOffsetError
+		errors.As(err, &offsetError)
+		core.HandleError(c, core.NewFieldError(core.ErrConflict, fmt.Sprintf("分片位置不一致，期望 offset=%d；请按该位置续传", offsetError.Expected), "offset"))
 	case errors.Is(err, fs.ErrNotExist):
 		core.HandleError(c, core.WrapError(err, core.ErrFileNotFound, message))
 	case errors.Is(err, fs.ErrPermission):

@@ -215,6 +215,11 @@ func CreateUser(c *gin.Context) {
 	user, err := accessservice.NewService(app.DB()).
 		CreateUser(request.Username, request.Password, request.IsAdmin, request.RoleCodes, mustChange)
 	if err != nil {
+		var fieldError *core.AppError
+		if errors.As(err, &fieldError) {
+			core.HandleError(c, fieldError)
+			return
+		}
 		if errors.Is(err, accessservice.ErrRoleNotFound) {
 			handleRBACError(c, err, "创建用户")
 			return
@@ -313,6 +318,11 @@ func ResetUserPassword(c *gin.Context) {
 		return
 	}
 	if err := accessservice.NewService(app.DB()).ResetUserPassword(userID, request.Password); err != nil {
+		var fieldError *core.AppError
+		if errors.As(err, &fieldError) {
+			core.HandleError(c, fieldError)
+			return
+		}
 		core.HandleError(c, core.WrapError(err, core.ErrBadRequest, "重置密码失败"))
 		return
 	}
@@ -410,6 +420,8 @@ func menuInput(request input.AccessMenuRequest) accessservice.MenuInput {
 
 func handleRBACError(c *gin.Context, err error, operation string) {
 	switch {
+	case errors.Is(err, accessservice.ErrMenuTargetInvalid):
+		core.HandleError(c, core.NewFieldError(core.ErrInvalidParameter, "菜单目标无效，请选择有效的页面或操作", "targetKey"))
 	case errors.Is(err, accessservice.ErrRoleNotFound), errors.Is(err, accessservice.ErrMenuNotFound),
 		errors.Is(err, accessservice.ErrUserNotFound):
 		core.HandleError(c, core.NewError(core.ErrNotFound, "角色、菜单或用户不存在"))

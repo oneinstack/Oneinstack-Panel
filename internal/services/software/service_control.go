@@ -122,22 +122,26 @@ func ResolveServiceComponent(database *gorm.DB, value string) (ComponentServiceD
 	}
 	var row models.Software
 	query := database.Where("installed = ?", true)
-	if normalized == "nginx" || normalized == "webserver" {
+	if normalized == "webserver" {
 		query = query.Where(
 			"(`key` = ? OR component = ?)",
 			"webserver", "nginx",
 		)
+	} else if normalized == "nginx" {
+		query = query.Where("component = ? OR ((component = '' OR component IS NULL OR component = ?) AND `key` = ?)", "nginx", "webserver", "webserver")
 	} else {
 		query = query.Where("(`key` = ? OR component = ?)", normalized, normalized)
 	}
 	err := query.Order("install_time DESC").First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		query = database.Where("catalog_managed = ?", true)
-		if normalized == "nginx" || normalized == "webserver" {
+		if normalized == "webserver" {
 			query = query.Where(
 				"(`key` = ? OR component = ?)",
 				"webserver", "nginx",
 			)
+		} else if normalized == "nginx" {
+			query = query.Where("component = ? OR ((component = '' OR component IS NULL OR component = ?) AND `key` = ?)", "nginx", "webserver", "webserver")
 		} else {
 			query = query.Where("(`key` = ? OR component = ?)", normalized, normalized)
 		}
@@ -167,6 +171,7 @@ func InstalledComponentServices(database *gorm.DB) ([]ComponentServiceDefinition
 		return nil, err
 	}
 	byComponent := make(map[string]int, len(definitions))
+	selected := make(map[string]bool)
 	for index, definition := range definitions {
 		byComponent[definition.Component] = index
 	}
@@ -180,6 +185,10 @@ func InstalledComponentServices(database *gorm.DB) ([]ComponentServiceDefinition
 		if err != nil {
 			continue
 		}
+		if selected[definition.Component] {
+			continue
+		}
+		selected[definition.Component] = true
 		if index, exists := byComponent[definition.Component]; exists {
 			definitions[index] = definition
 			continue
@@ -869,6 +878,18 @@ func (installer *Installer) inspectPreparedService(ctx context.Context, definiti
 	probe.PackageSource = componentPackage.Source
 	probe.AvailableActions = availableServiceActions(componentPackage)
 	probe.CanReload = probe.CanReload && componentPackage.Manifest.Actions.Reload != ""
+	if probe.LoadState != "loaded" {
+		probe.AvailableActions = []string{}
+		probe.CanReload = false
+	} else if !probe.CanReload {
+		filtered := probe.AvailableActions[:0]
+		for _, action := range probe.AvailableActions {
+			if action != "reload" {
+				filtered = append(filtered, action)
+			}
+		}
+		probe.AvailableActions = filtered
+	}
 	return probe, nil
 }
 
