@@ -1009,8 +1009,9 @@ func (m *Manager) createAndRegisterBackup(
 		}
 	}
 	backup := &models.WebsiteBackup{
-		RootMissing: manifest.RootMissing,
-		ID:          backupID, WebsiteID: site.ID, WebsiteName: site.Name,
+		ContentScope: manifest.ContentScope,
+		RootMissing:  manifest.RootMissing,
+		ID:           backupID, WebsiteID: site.ID, WebsiteName: site.Name,
 		DatabaseID: task.DatabaseID, DatabaseName: task.DatabaseName,
 		Source:   source,
 		FileName: site.Name + "_" + time.Now().UTC().Format("20060102_150405") + ".tar.gz",
@@ -1021,7 +1022,11 @@ func (m *Manager) createAndRegisterBackup(
 		_ = os.Remove(artifact)
 		return nil, err
 	}
-	report(100, "网站备份已完成并通过完整性校验")
+	if manifest.ContentScope == "configuration-only" {
+		report(100, "网站配置快照已完成并通过完整性校验，不包含本地站点文件；所选数据库范围见备份详情")
+	} else {
+		report(100, "网站备份已完成并通过完整性校验")
+	}
 	return backup, nil
 }
 

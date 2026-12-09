@@ -65,6 +65,7 @@ func (WebsiteTask) TableName() string {
 // WebsiteBackup is the verified archive metadata. FilePath is deliberately
 // excluded from JSON and is re-derived from the configured backup root.
 type WebsiteBackup struct {
+	ContentScope string    `json:"contentScope,omitempty" gorm:"size:32"`
 	ID           string    `json:"id" gorm:"primaryKey;size:36"`
 	WebsiteID    int64     `json:"websiteId" gorm:"not null;index:idx_website_backup_site_created"`
 	WebsiteName  string    `json:"websiteName" gorm:"size:253;not null"`
