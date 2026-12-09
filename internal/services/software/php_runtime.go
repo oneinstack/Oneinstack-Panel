@@ -15,8 +15,11 @@ import (
 	"oneinstack/app"
 	"oneinstack/internal/models"
 	"oneinstack/internal/services/componentstate"
+	"oneinstack/internal/services/legacyoneinstack"
 	"oneinstack/internal/services/script"
+	"oneinstack/internal/services/scriptregistry"
 	"oneinstack/router/input"
+	"oneinstack/router/output"
 )
 
 type PHPRuntime struct {
@@ -24,6 +27,7 @@ type PHPRuntime struct {
 	RuntimeVersion    string `json:"runtimeVersion,omitempty"`
 	Backend           string `json:"backend"`
 	ServiceName       string `json:"serviceName"`
+	Parallel          bool   `json:"parallel,omitempty"`
 	Ready             bool   `json:"ready"`
 	UnavailableReason string `json:"unavailableReason,omitempty"`
 }
@@ -69,6 +73,7 @@ func ListPHPRuntimes(ctx context.Context, db *gorm.DB) ([]PHPRuntime, error) {
 		installDir := installParameterValue(values, "install-dir", "installDir")
 		slot := componentstate.PHPRuntimeSlot(version, values)
 		if slot != "default" {
+			item.Parallel = row.Origin != models.SoftwareOriginOneinstackScript
 			socket, service, installDir = "/dev/shm/php-"+slot+".sock", "php-fpm-"+slot, "/usr/local/php-"+slot
 		}
 		if service == "" {
@@ -147,7 +152,8 @@ func (out *phpVersionOutput) Write(data []byte) (int, error) {
 }
 
 func validatePHPParallelTarget(db *gorm.DB, version string, values map[string]string) error {
-	if componentstate.PHPRuntimeSlot(version, values) == "invalid" {
+	slot := componentstate.PHPRuntimeSlot(version, values)
+	if slot == "invalid" {
 		return errors.New("PHP_RUNTIME_STATE_INVALID: invalid PHP runtime identity")
 	}
 	if db == nil {
@@ -157,22 +163,69 @@ func validatePHPParallelTarget(db *gorm.DB, version string, values map[string]st
 	if err := db.Where("`key` = ? AND installed = ?", "php", true).Find(&rows).Error; err != nil {
 		return err
 	}
-	versionLine := func(value string) string {
-		if n := strings.LastIndex(value, "."); n > 0 {
-			return value[:n]
-		}
-		return value
+	return validatePHPParallelTargetRows(rows, version, slot)
+}
+
+func phpRuntimeLine(version string) string {
+	if n := strings.LastIndex(version, "."); n > 0 {
+		return version[:n]
 	}
+	return version
+}
+
+func validatePHPParallelTargetRows(rows []models.Software, version, slot string) error {
 	for _, row := range rows {
 		installedVersion, installedValues, err := installedPHPParameters(row)
 		if err != nil {
 			return err
 		}
-		if versionLine(installedVersion) == versionLine(version) && componentstate.PHPRuntimeSlot(installedVersion, installedValues) != componentstate.PHPRuntimeSlot(version, values) {
-			return fmt.Errorf("PHP %s is already installed in another runtime slot; select a different version line", installedVersion)
+		installedSlot := componentstate.PHPRuntimeSlot(installedVersion, installedValues)
+		if phpRuntimeLine(installedVersion) != phpRuntimeLine(version) || installedSlot == slot {
+			continue
 		}
+		// A newer, distinct patch version can take over sites from an adopted
+		// default runtime without overwriting its installation or its socket.
+		if row.Origin == models.SoftwareOriginOneinstackScript && installedSlot == "default" && slot != "default" &&
+			scriptregistry.ComparePackageVersions(version, installedVersion) > 0 && ValidatePHPInstallationVersion(version) == nil {
+			continue
+		}
+		return fmt.Errorf("PHP %s is already installed in another runtime slot; select a different version line", installedVersion)
 	}
 	return nil
+}
+
+func adoptedPHPParallelInstall(db *gorm.DB, sourceVersion string, options []output.VersionOption, rows []models.Software) *output.PHPParallelInstall {
+	values := map[string]string{"parallel-runtime": "true"}
+	occupied := make(map[string]bool)
+	for _, row := range rows {
+		version, params, err := installedPHPParameters(row)
+		if err != nil {
+			return nil
+		}
+		occupied[componentstate.PHPRuntimeSlot(version, params)] = true
+	}
+	result := &output.PHPParallelInstall{}
+	for _, option := range options {
+		version := option.Version
+		if !option.Enabled || !option.Installable || ValidatePHPInstallationVersion(version) != nil {
+			continue
+		}
+		slot := componentstate.PHPRuntimeSlot(version, values)
+		if slot == "invalid" || occupied[slot] ||
+			validatePHPParallelTargetRows(rows, version, slot) != nil ||
+			legacyoneinstack.ProtectInstallation(db, "php", version, values) != nil {
+			continue
+		}
+		result.Versions = append(result.Versions, version)
+		if slot == phpRuntimeLine(sourceVersion) &&
+			(result.RecommendedVersion == "" || scriptregistry.ComparePackageVersions(version, result.RecommendedVersion) > 0) {
+			result.RecommendedVersion = version
+		}
+	}
+	if len(result.Versions) == 0 {
+		return nil
+	}
+	return result
 }
 
 // Nil parameters select an exact installed version for maintenance. Installation

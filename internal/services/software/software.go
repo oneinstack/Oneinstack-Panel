@@ -608,6 +608,7 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		}
 	}
 	versionOptions := make(map[string][]output.VersionOption)
+	var installedPHPRows []models.Software
 	versionLines := make(map[string][]string)
 	keys := make([]string, 0, len(paginated.Data))
 	for _, item := range paginated.Data {
@@ -622,6 +623,9 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 			return nil, err
 		}
 		for _, row := range versionRows {
+			if row.Key == "php" && row.Installed {
+				installedPHPRows = append(installedPHPRows, row)
+			}
 			installable := row.Installable
 			if row.CatalogManaged {
 				installable = installable && strings.TrimSpace(row.LatestPackageVersion) != ""
@@ -669,6 +673,17 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 	// 转换版本格式
 	groupedResults := make([]output.Software, 0, len(paginated.Data))
 	for i, item := range paginated.Data {
+		if item.Key == "php" && item.Origin == models.SoftwareOriginOneinstackScript {
+			for _, row := range installedPHPRows {
+				if row.Origin == models.SoftwareOriginOneinstackScript {
+					item.InstallVersion = row.InstallVersion
+					item.RuntimeVersion = row.RuntimeVersion
+					item.InstalledPackageVersion = row.InstalledPackageVersion
+					item.ServiceName = row.ServiceName
+					break
+				}
+			}
+		}
 		installable := item.Installable
 		if item.CatalogManaged {
 			installable = false
@@ -789,6 +804,8 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		if item.Origin == models.SoftwareOriginOneinstackScript {
 			groupedResults[i].ManagementNotice = legacyoneinstack.MigrationUnavailableNotice
 			switch item.Component {
+			case "php":
+				groupedResults[i].PHPParallelInstall = adoptedPHPParallelInstall(app.DB(), item.InstallVersion, groupedResults[i].VersionOptions, installedPHPRows)
 			case "nginx":
 				groupedResults[i].ManagementNotice = "Nginx 已接管。支持已验证的服务控制和保留数据卸载；升级需通过显式迁移预检核对模块、配置、证书和服务身份。"
 			case "redis":

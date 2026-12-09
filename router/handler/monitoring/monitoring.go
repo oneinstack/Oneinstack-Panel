@@ -150,8 +150,8 @@ func CreateRule(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input monitorservice.RuleInput
-	if err := c.ShouldBindJSON(&input); err != nil {
+	input, err := bindRuleInput(c)
+	if err != nil {
 		writeBadRequest(c, err)
 		return
 	}
@@ -172,8 +172,8 @@ func UpdateRule(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input monitorservice.RuleInput
-	if err := c.ShouldBindJSON(&input); err != nil {
+	input, err := bindRuleInput(c)
+	if err != nil {
 		writeBadRequest(c, err)
 		return
 	}
@@ -187,6 +187,26 @@ func UpdateRule(c *gin.Context) {
 		return
 	}
 	core.HandleSuccess(c, result)
+}
+
+func bindRuleInput(c *gin.Context) (monitorservice.RuleInput, error) {
+	var input struct {
+		monitorservice.RuleInput
+		RecoveryThreshold *float64 `json:"recoveryThreshold"`
+		Recovery          *float64 `json:"recovery"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		return input.RuleInput, err
+	}
+	if input.RecoveryThreshold != nil && input.Recovery != nil && *input.RecoveryThreshold != *input.Recovery {
+		return input.RuleInput, errors.New("recovery 与 recoveryThreshold 的值不一致")
+	}
+	if input.RecoveryThreshold != nil {
+		input.RuleInput.RecoveryThreshold = *input.RecoveryThreshold
+	} else if input.Recovery != nil {
+		input.RuleInput.RecoveryThreshold = *input.Recovery
+	}
+	return input.RuleInput, nil
 }
 
 func DeleteRule(c *gin.Context) {
@@ -327,12 +347,19 @@ func UpdateChannel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input monitorservice.ChannelInput
+	var input struct {
+		monitorservice.ChannelInput
+		Enabled *bool `json:"enabled"`
+	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		writeBadRequest(c, err)
 		return
 	}
-	result, err := manager.UpdateChannel(strings.TrimSpace(c.Param("id")), input)
+	input.KeepEnabled = input.Enabled == nil
+	if input.Enabled != nil {
+		input.ChannelInput.Enabled = *input.Enabled
+	}
+	result, err := manager.UpdateChannel(strings.TrimSpace(c.Param("id")), input.ChannelInput)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		writeNotFound(c, "通知通道不存在")
 		return

@@ -42,6 +42,13 @@ type Software struct {
 	FailureMessage            string            `json:"failureMessage,omitempty"`
 	Runtime                   *SoftwareRuntime  `json:"runtime,omitempty"`
 	CredentialConfigured      bool              `json:"credentialConfigured,omitempty"`
+
+	PHPParallelInstall *PHPParallelInstall `json:"phpParallelInstall,omitempty"`
+}
+
+type PHPParallelInstall struct {
+	Versions           []string `json:"versions"`
+	RecommendedVersion string   `json:"recommendedVersion,omitempty"`
 }
 
 // HostInstallation describes the local package repository, independently of

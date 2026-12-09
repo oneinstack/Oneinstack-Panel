@@ -1094,6 +1094,15 @@ func installedComponentService(
 	byKey map[string]models.Software,
 	activeOwner string,
 ) (models.Software, bool) {
+	// The aggregate PHP card describes the adopted runtime when one still
+	// exists. A request for an exact version has already filtered rows.
+	if definition.Component == "php" {
+		for _, row := range rows {
+			if row.Key == "php" && row.Origin == models.SoftwareOriginOneinstackScript {
+				return row, true
+			}
+		}
+	}
 	for _, row := range rows {
 		key := strings.ToLower(strings.TrimSpace(row.Key))
 		component := strings.ToLower(strings.TrimSpace(row.Component))

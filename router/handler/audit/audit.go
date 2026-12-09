@@ -19,9 +19,9 @@ import (
 )
 
 func ListEvents(c *gin.Context) {
-	filter, err := parseFilter(c)
-	if err != nil {
-		writeError(c, http.StatusBadRequest, core.ErrInvalidParameter, "审计日志筛选条件无效，请检查页码、时间范围和数量限制")
+	filter, filterErr := parseFilter(c)
+	if filterErr != nil {
+		core.HandleError(c, filterErr)
 		return
 	}
 	manager, ok := managerOrUnavailable(c)
@@ -68,11 +68,17 @@ func GetStats(c *gin.Context) {
 		writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, "查询审计统计失败，请稍后重试")
 		return
 	}
+	checkpoint, err := manager.LatestCheckpoint()
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, "读取审计清理检查点失败，请稍后重试")
+		return
+	}
 	core.HandleSuccess(c, gin.H{
 		"counts":          stats,
 		"retentionDays":   app.ONE_CONFIG.System.AuditRetentionDays,
 		"cleanupSchedule": app.ONE_CONFIG.System.AuditCleanupSchedule,
 		"exportMaxRows":   app.ONE_CONFIG.System.AuditExportMaxRows,
+		"checkpoint":      checkpoint,
 	})
 }
 
@@ -90,16 +96,25 @@ func VerifyChain(c *gin.Context) {
 }
 
 func ExportEvents(c *gin.Context) {
-	filter, err := parseFilter(c)
-	if err != nil {
-		writeError(c, http.StatusBadRequest, core.ErrInvalidParameter, "审计日志筛选条件无效，请检查页码、时间范围和数量限制")
+	filter, filterErr := parseFilter(c)
+	if filterErr != nil {
+		core.HandleError(c, filterErr)
 		return
+	}
+	var before uint64
+	if value := strings.TrimSpace(c.Query("beforeSequence")); value != "" {
+		parsed, parseErr := strconv.ParseUint(value, 10, 63)
+		if parseErr != nil || parsed == 0 {
+			core.HandleError(c, core.NewFieldError(core.ErrInvalidParameter, "beforeSequence 必须是有效的正整数序号", "beforeSequence"))
+			return
+		}
+		before = parsed
 	}
 	manager, ok := managerOrUnavailable(c)
 	if !ok {
 		return
 	}
-	events, err := manager.Export(filter, app.ONE_CONFIG.System.AuditExportMaxRows)
+	result, err := manager.Export(filter, app.ONE_CONFIG.System.AuditExportMaxRows, before)
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, "导出审计日志失败，请稍后重试")
 		return
@@ -108,6 +123,12 @@ func ExportEvents(c *gin.Context) {
 	filename := "oneinstack-audit-" + time.Now().UTC().Format("20060102-150405") + ".csv"
 	c.Header("Content-Type", "text/csv; charset=utf-8")
 	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Header("X-Total-Rows", strconv.FormatInt(result.Total, 10))
+	c.Header("X-Exported-Rows", strconv.Itoa(len(result.Events)))
+	c.Header("X-Truncated", strconv.FormatBool(result.NextBefore != 0))
+	if result.NextBefore != 0 {
+		c.Header("X-Next-Before-Sequence", strconv.FormatUint(result.NextBefore, 10))
+	}
 	c.Status(http.StatusOK)
 	_, _ = c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
 	writer := csv.NewWriter(c.Writer)
@@ -117,8 +138,8 @@ func ExportEvents(c *gin.Context) {
 		"auth_mode", "remote_ip", "user_agent", "content_length", "duration_ms",
 		"message", "previous_hash", "entry_hash", "chain_version",
 	})
-	for index := range events {
-		_ = writer.Write(eventRow(&events[index]))
+	for index := range result.Events {
+		_ = writer.Write(eventRow(&result.Events[index]))
 	}
 	writer.Flush()
 }
@@ -132,37 +153,37 @@ func managerOrUnavailable(c *gin.Context) (*auditservice.Manager, bool) {
 	return manager, true
 }
 
-func parseFilter(c *gin.Context) (auditservice.Filter, error) {
+func parseFilter(c *gin.Context) (auditservice.Filter, *core.AppError) {
 	filter := auditservice.Filter{}
 	var err error
 	if value := strings.TrimSpace(c.Query("page")); value != "" {
 		filter.Page, err = strconv.Atoi(value)
 		if err != nil || filter.Page < 1 {
-			return filter, errors.New("page 必须是正整数")
+			return filter, core.NewFieldError(core.ErrInvalidParameter, "page 必须是正整数", "page")
 		}
 	}
 	if value := strings.TrimSpace(c.Query("pageSize")); value != "" {
 		filter.PageSize, err = strconv.Atoi(value)
 		if err != nil || filter.PageSize < 1 || filter.PageSize > 100 {
-			return filter, errors.New("pageSize 必须在 1 到 100 之间")
+			return filter, core.NewFieldError(core.ErrInvalidParameter, "pageSize 必须在 1 到 100 之间", "pageSize")
 		}
 	}
 	if value := strings.TrimSpace(c.Query("startAt")); value != "" {
 		parsed, parseErr := time.Parse(time.RFC3339, value)
 		if parseErr != nil {
-			return filter, errors.New("startAt 必须是 RFC3339 时间")
+			return filter, core.NewFieldError(core.ErrInvalidParameter, "startAt 必须是 RFC3339 时间", "startAt")
 		}
 		filter.StartAt = &parsed
 	}
 	if value := strings.TrimSpace(c.Query("endAt")); value != "" {
 		parsed, parseErr := time.Parse(time.RFC3339, value)
 		if parseErr != nil {
-			return filter, errors.New("endAt 必须是 RFC3339 时间")
+			return filter, core.NewFieldError(core.ErrInvalidParameter, "endAt 必须是 RFC3339 时间", "endAt")
 		}
 		filter.EndAt = &parsed
 	}
 	if filter.StartAt != nil && filter.EndAt != nil && filter.EndAt.Before(*filter.StartAt) {
-		return filter, errors.New("endAt 不能早于 startAt")
+		return filter, core.NewFieldError(core.ErrInvalidParameter, "开始时间不能晚于结束时间", "startAt")
 	}
 	filter.Username = strings.TrimSpace(c.Query("username"))
 	filter.Outcome = strings.ToLower(strings.TrimSpace(c.Query("outcome")))
@@ -176,23 +197,23 @@ func parseFilter(c *gin.Context) (auditservice.Filter, error) {
 		"eventType": filter.EventType, "q": filter.Query,
 	} {
 		if len(value) > 100 {
-			return filter, fmt.Errorf("%s 最长为 100 个字符", name)
+			return filter, core.NewFieldError(core.ErrInvalidParameter, fmt.Sprintf("%s 最长为 100 个字符", name), name)
 		}
 	}
 	if filter.Outcome != "" && filter.Outcome != "success" && filter.Outcome != "failure" {
-		return filter, errors.New("outcome 必须是 success 或 failure")
+		return filter, core.NewFieldError(core.ErrInvalidParameter, "outcome 必须是 success 或 failure", "outcome")
 	}
 	if value := strings.TrimSpace(c.Query("sensitive")); value != "" {
 		parsed, parseErr := strconv.ParseBool(value)
 		if parseErr != nil {
-			return filter, errors.New("sensitive 必须是 true 或 false")
+			return filter, core.NewFieldError(core.ErrInvalidParameter, "sensitive 必须是 true 或 false", "sensitive")
 		}
 		filter.Sensitive = &parsed
 	}
 	if value := strings.TrimSpace(c.Query("status")); value != "" {
 		filter.StatusCode, err = strconv.Atoi(value)
 		if err != nil || filter.StatusCode < 100 || filter.StatusCode > 599 {
-			return filter, errors.New("status 必须是有效的 HTTP 状态码")
+			return filter, core.NewFieldError(core.ErrInvalidParameter, "status 必须是有效的 HTTP 状态码", "status")
 		}
 	}
 	return filter, nil

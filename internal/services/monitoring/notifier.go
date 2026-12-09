@@ -38,6 +38,7 @@ type ChannelInput struct {
 	WebhookURL  string `json:"webhookUrl"`
 	Secret      string `json:"secret"`
 	ClearSecret bool   `json:"clearSecret"`
+	KeepEnabled bool   `json:"-"`
 }
 
 // ChannelValidationError identifies a notification-channel field that the
@@ -202,17 +203,26 @@ func (manager *Manager) UpdateChannel(id string, input ChannelInput) (*models.No
 	if err := validateChannelInput(input, input.WebhookURL == ""); err != nil {
 		return nil, err
 	}
-	existing, err := decryptWebhookConfig(&channel)
-	if err != nil {
+	changes := map[string]any{"name": strings.TrimSpace(input.Name), "type": input.Type}
+	if !input.KeepEnabled {
+		changes["enabled"] = input.Enabled
+	}
+	if strings.TrimSpace(input.WebhookURL) != "" || input.Secret != "" || input.ClearSecret {
+		existing, err := decryptWebhookConfig(&channel)
+		if err != nil {
+			return nil, err
+		}
+		if err := setChannelConfig(&channel, input, existing); err != nil {
+			return nil, err
+		}
+		changes["config_encrypted"] = channel.ConfigEncrypted
+		changes["target_hint"] = channel.TargetHint
+		changes["has_secret"] = channel.HasSecret
+	}
+	if err := manager.db.Model(&channel).Updates(changes).Error; err != nil {
 		return nil, err
 	}
-	channel.Name = strings.TrimSpace(input.Name)
-	channel.Type = input.Type
-	channel.Enabled = input.Enabled
-	if err := setChannelConfig(&channel, input, existing); err != nil {
-		return nil, err
-	}
-	if err := manager.db.Save(&channel).Error; err != nil {
+	if err := manager.db.First(&channel, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 	return &channel, nil

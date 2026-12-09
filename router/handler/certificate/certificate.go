@@ -400,6 +400,10 @@ func catalogError(c *gin.Context, err error, message string) {
 		core.HandleError(c, core.NewError(core.ErrNotFound, message))
 		return
 	}
+	if errors.Is(err, websiteService.ErrWebsiteConflict) {
+		core.HandleError(c, core.NewErrorWithDetail(core.ErrConflict, message, certificateService.SafeCertificateErrorDetail(err)))
+		return
+	}
 	if strings.Contains(strings.ToLower(err.Error()), "already has an active certificate task") {
 		core.HandleError(c, core.NewErrorWithDetail(core.ErrConflict, "当前已有证书任务正在执行，请等待任务完成后重试", certificateService.SafeCertificateErrorDetail(err)))
 		return

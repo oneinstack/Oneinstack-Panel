@@ -2577,8 +2577,18 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		}
 		var installed models.Software
 		upgrade := false
+		parallelPHP := strings.EqualFold(strings.TrimSpace(value.Key), "php") && value.Parameters["parallel-runtime"] == "true"
 		if db := app.DB(); db != nil {
-			err := db.Where("`key` = ? AND installed = ?", value.Key, true).Order("id DESC").First(&installed).Error
+			var err error
+			if parallelPHP {
+				version, resolveErr := softwareService.ResolvePHPVersionLine(db, value.Version)
+				if resolveErr != nil {
+					return document, "", resolveErr
+				}
+				installed, err = softwareService.InstalledRuntime(db, "php", version, value.Parameters)
+			} else {
+				err = db.Where("`key` = ? AND installed = ?", value.Key, true).Order("id DESC").First(&installed).Error
+			}
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return previewservice.Document{}, "", fmt.Errorf("read installed software for preview: %w", err)
 			}
@@ -2723,6 +2733,12 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 			}
 		}
 		document.Rollback = previewservice.Rollback{Supported: true, Summary: "任务失败时由软件任务执行器按组件策略回滚或保留失败现场"}
+		if parallelPHP && !upgrade {
+			document.Actions[0].Name = "并行安装独立 PHP-FPM 实例"
+			document.Actions[1].Name = "验证新 PHP-FPM 的实际版本和 Socket"
+			document.Impact.RestartService = false
+			document.Rollback.Summary = "安装失败时回滚新实例的变更。现有 PHP 服务和网站绑定保持原状。"
+		}
 		if strings.EqualFold(value.Key, "mysql") || strings.EqualFold(value.Key, "db") {
 			document.Rollback.Summary = "失败时尝试恢复受管程序与配置；数据库内容不在回滚快照中，新初始化的数据会保留为失败现场"
 		}

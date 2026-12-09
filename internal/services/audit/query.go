@@ -63,7 +63,13 @@ func (manager *Manager) List(filter Filter) (*ListResult, error) {
 	return &ListResult{Items: events, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
-func (manager *Manager) Export(filter Filter, limit int) ([]models.AuditEvent, error) {
+type ExportResult struct {
+	Events     []models.AuditEvent
+	Total      int64
+	NextBefore uint64
+}
+
+func (manager *Manager) Export(filter Filter, limit int, before uint64) (*ExportResult, error) {
 	if manager == nil || manager.db == nil {
 		return nil, errors.New("audit manager is not configured")
 	}
@@ -73,14 +79,25 @@ func (manager *Manager) Export(filter Filter, limit int) ([]models.AuditEvent, e
 	if limit > maxExportRowsCap {
 		limit = maxExportRowsCap
 	}
-	var events []models.AuditEvent
-	if err := applyFilter(manager.db.Model(&models.AuditEvent{}), filter).
-		Order("sequence DESC").
-		Limit(limit).
-		Find(&events).Error; err != nil {
+	result := &ExportResult{}
+	err := manager.db.Transaction(func(tx *gorm.DB) error {
+		query := applyFilter(tx.Model(&models.AuditEvent{}), filter)
+		if err := query.Session(&gorm.Session{}).Count(&result.Total).Error; err != nil {
+			return err
+		}
+		if before != 0 {
+			query = query.Where("sequence < ?", before)
+		}
+		return query.Order("sequence DESC").Limit(limit + 1).Find(&result.Events).Error
+	})
+	if err != nil {
 		return nil, fmt.Errorf("export audit events: %w", err)
 	}
-	return events, nil
+	if len(result.Events) > limit {
+		result.Events = result.Events[:limit]
+		result.NextBefore = result.Events[limit-1].Sequence
+	}
+	return result, nil
 }
 
 func (manager *Manager) Get(id uint64) (*models.AuditEvent, error) {

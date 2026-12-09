@@ -1,6 +1,7 @@
 package website
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,11 +89,15 @@ type WebsiteSettingsDocument struct {
 var ErrWebsiteDisabled = errors.New("website is disabled")
 
 type WebsiteLogDocument struct {
-	Type    string `json:"type"`
-	Path    string `json:"path"`
-	Content string `json:"content"`
-	Lines   int    `json:"lines"`
+	Type      string `json:"type"`
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	Lines     int    `json:"lines"`
+	Size      int64  `json:"size"`
+	Truncated bool   `json:"truncated"`
 }
+
+const MaxWebsiteLogLines = 5000
 
 type renderedWebsiteSettings struct {
 	RootDir           string
@@ -170,7 +175,24 @@ func (service *Service) GetSettings(id int64) (*WebsiteSettingsDocument, error) 
 	if err != nil {
 		return nil, err
 	}
+	if isProxyWebsite(site) {
+		settings.RunningDirectory = ""
+	}
 	return &WebsiteSettingsDocument{Website: *site, Settings: settings}, nil
+}
+
+func (service *Service) GetSettingsWithTraffic(id int64) (*WebsiteSettingsDocument, error) {
+	document, err := service.GetSettings(id)
+	if err != nil {
+		return nil, err
+	}
+	traffic, err := websiteTrafficToday(service.DB, []int64{id})
+	if err != nil {
+		return nil, err
+	}
+	document.Website.TodayTrafficBytes = traffic[id].BytesSent
+	document.Website.TodayRequests = traffic[id].RequestCount
+	return document, nil
 }
 
 // GetSettings loads a website's structured settings using the active local
@@ -194,6 +216,9 @@ func (service *Service) UpdateSettings(
 	}
 	site, err := service.Get(id)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateProxyRunningDirectory(site, settings); err != nil {
 		return nil, err
 	}
 	if err := protectLegacyTemplate(site); err != nil {
@@ -527,8 +552,8 @@ func (service *Service) ReadLog(id int64, logType string, lineLimit int) (*Websi
 	if lineLimit <= 0 {
 		lineLimit = 200
 	}
-	if lineLimit > 2000 {
-		lineLimit = 2000
+	if lineLimit > MaxWebsiteLogLines {
+		lineLimit = MaxWebsiteLogLines
 	}
 	logRoot := filepath.Clean(strings.TrimSpace(service.LogRoot))
 	logName := strings.ReplaceAll(site.Name, ".", "_") + "_" + logType + ".log"
@@ -588,25 +613,39 @@ func (service *Service) ReadLog(id int64, logType string, lineLimit int) (*Websi
 	if start < 0 {
 		start = 0
 	}
-	if _, err := file.Seek(start, io.SeekStart); err != nil {
+	// Include the preceding byte to avoid dropping a complete line when the
+	// byte limit happens to land immediately after a newline.
+	readStart := start
+	if readStart > 0 {
+		readStart--
+	}
+	if _, err := file.Seek(readStart, io.SeekStart); err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxTailBytes))
+	data, err := io.ReadAll(io.LimitReader(file, info.Size()-readStart))
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	if start > 0 && len(lines) > 0 {
-		lines = lines[1:]
+	truncated := start > 0
+	if start > 0 && len(data) > 0 {
+		cut := bytes.IndexByte(data, '\n')
+		if cut < 0 {
+			data = nil
+		} else {
+			data = data[cut+1:]
+		}
 	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
 	if len(lines) > lineLimit {
 		lines = lines[len(lines)-lineLimit:]
+		truncated = true
 	}
 	return &WebsiteLogDocument{
 		Type: logType, Path: logPath, Content: strings.Join(lines, "\n"), Lines: len(lines),
+		Size: info.Size(), Truncated: truncated,
 	}, nil
 }
 
@@ -1027,8 +1066,12 @@ func renderWebsiteSettings(
 	if err := validatePHPBackend(settings.PHPBackend); err != nil {
 		return renderedWebsiteSettings{}, err
 	}
-	if site != nil && strings.EqualFold(site.Type, "proxy") {
+	if isProxyWebsite(site) {
 		rendered.PHPBackend = "unix:/dev/shm/php-cgi.sock"
+		// Older records can retain a directory from when the site served local
+		// files. A proxy has no local content root, so publishing its existing
+		// settings must not depend on that obsolete value.
+		settings.RunningDirectory = ""
 	}
 	if rootDir == "" && strings.TrimSpace(settings.RunningDirectory) != "" {
 		return renderedWebsiteSettings{}, &WebsiteSettingsFieldError{Field: "settings.running_directory", Err: errors.New("当前站点没有本地网站根目录，不能设置运行子目录；反代目标请配置 proxy_rules")}
@@ -1068,6 +1111,17 @@ func renderWebsiteSettings(
 	}
 	rendered.ExtraLocations = strings.Trim(extraLocations+"\n"+locations, "\n")
 	return rendered, nil
+}
+
+func isProxyWebsite(site *models.Website) bool {
+	return site != nil && strings.EqualFold(strings.TrimSpace(site.Type), "proxy")
+}
+
+func validateProxyRunningDirectory(site *models.Website, settings WebsiteSettings) error {
+	if isProxyWebsite(site) && strings.TrimSpace(settings.RunningDirectory) != "" {
+		return &WebsiteSettingsFieldError{Field: "settings.running_directory", Err: errors.New("反向代理站点没有本地网站根目录，请通过 proxy_rules 配置代理目标")}
+	}
+	return nil
 }
 
 func managedRunningDirectory(root, value string) (string, error) {

@@ -2,6 +2,8 @@ package audit
 
 import (
 	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,33 @@ type checkpointPayload struct {
 type statePayload struct {
 	LastSequence  uint64 `json:"lastSequence"`
 	LastEntryHash string `json:"lastEntryHash"`
+}
+
+type CheckpointSummary struct {
+	ThroughSequence uint64    `json:"throughSequence"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+	SignatureDigest string    `json:"signatureDigest"`
+	Valid           bool      `json:"valid"`
+}
+
+func (manager *Manager) LatestCheckpoint() (*CheckpointSummary, error) {
+	var checkpoint models.AuditCheckpoint
+	err := manager.db.First(&checkpoint, 1).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	valid, err := manager.verifyCheckpoint(&checkpoint)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256([]byte(checkpoint.Signature))
+	return &CheckpointSummary{
+		ThroughSequence: checkpoint.ThroughSequence, UpdatedAt: checkpoint.UpdatedAt,
+		SignatureDigest: hex.EncodeToString(digest[:]), Valid: valid,
+	}, nil
 }
 
 func (manager *Manager) Verify() (*VerificationResult, error) {

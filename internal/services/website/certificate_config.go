@@ -6,15 +6,22 @@ import (
 	"fmt"
 	"oneinstack/internal/models"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
 
-type certificateLayoutConflict struct{ line int }
+type certificateLayoutConflict struct {
+	line   int
+	unbind bool
+}
 
 func (e *certificateLayoutConflict) Error() string { return e.SafeErrorDetail(e) }
 func (e *certificateLayoutConflict) Unwrap() error { return ErrWebsiteConflict }
 func (e *certificateLayoutConflict) SafeErrorDetail(error) string {
+	if e.unbind {
+		return fmt.Sprintf("第 %d 行的 HTTPS server 与面板生成的配置不同，请在配置编辑器核对并迁移自定义配置后再解绑", e.line)
+	}
 	return fmt.Sprintf("第 %d 行存在同域名的多个或混用 HTTPS server 块，请在配置编辑器合并后再绑定；原配置保持不变", e.line)
 }
 
@@ -344,6 +351,106 @@ func mergeCertificateBindingConfig(previous, rendered, current string) (string, 
 	return strings.TrimSpace(merged) + "\n\n" + custom + "\n", true, nil
 }
 
+// Unbind whole managed TLS blocks before the line merge can mistake relocated
+// certificate directives for manual additions to the HTTP configuration.
+func mergeCertificateUnbindConfig(previous, rendered, current string) (string, bool, error) {
+	if !strings.Contains(previous, "ssl_certificate ") || strings.Contains(rendered, "ssl_certificate ") {
+		return "", false, nil
+	}
+	base, err := nginxServerBlocks(previous)
+	if err != nil {
+		return "", true, err
+	}
+	actual, err := nginxServerBlocks(current)
+	if err != nil {
+		return "", true, fmt.Errorf("%w: 无法安全解析待解绑的 HTTPS 配置: %v", ErrWebsiteConflict, err)
+	}
+	for _, managed := range base {
+		if !managed.tls {
+			continue
+		}
+		var match *nginxServerBlock
+		for i := range actual {
+			block := &actual[i]
+			if !block.tls || block.names != managed.names {
+				continue
+			}
+			if match != nil || block.plain {
+				return "", true, &certificateLayoutConflict{line: 1 + strings.Count(current[:block.start], "\n"), unbind: true}
+			}
+			match = block
+		}
+		previousHTTP := previous[:managed.start] + previous[managed.end:]
+		currentHTTP := current
+		if match != nil {
+			baseBody, baseTLS := certificateBlockParts(previous, managed)
+			actualBody, actualTLS := certificateBlockParts(current, *match)
+			if !slices.Equal(baseBody, actualBody) || !slices.Equal(baseTLS, actualTLS) {
+				return "", true, &certificateLayoutConflict{line: 1 + strings.Count(current[:match.start], "\n"), unbind: true}
+			}
+			currentHTTP = current[:match.start] + current[match.end:]
+		}
+		if line := retainedCertificateReference(previous, managed, current, match); line != 0 {
+			return "", true, &certificateLayoutConflict{line: line, unbind: true}
+		}
+		return mergeWebsiteSettingsConfig(previousHTTP, rendered, currentHTTP), true, nil
+	}
+	return "", false, nil
+}
+
+// Do not disable the binding while a retained block still uses its files.
+func retainedCertificateReference(previous string, managed nginxServerBlock, current string, removed *nginxServerBlock) int {
+	paths := make(map[string]bool)
+	for _, span := range managed.certificates {
+		tokens, _ := nginxConfigTokens(previous[span[0]:span[1]])
+		if len(tokens) >= 3 {
+			paths[tokens[1].text] = true
+		}
+	}
+	tokens, _ := nginxConfigTokens(current)
+	for i := 0; i+1 < len(tokens); i++ {
+		if removed != nil && tokens[i].start >= removed.start && tokens[i].start < removed.end {
+			continue
+		}
+		switch tokens[i].text {
+		case "ssl_certificate", "ssl_certificate_key":
+			if paths[tokens[i+1].text] {
+				return 1 + strings.Count(current[:tokens[i].start], "\n")
+			}
+		}
+	}
+	return 0
+}
+
+// Binding can move certificate and HSTS directives without changing their
+// values. Compare their contents independently of their position in the block.
+func certificateBlockParts(content string, block nginxServerBlock) ([]string, []string) {
+	spans := append(append([][2]int(nil), block.certificates...), block.hsts...)
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+	var rest strings.Builder
+	var directives []string
+	offset := block.start
+	for _, span := range spans {
+		rest.WriteString(content[offset:span[0]])
+		rest.WriteByte(' ')
+		tokens, _ := nginxConfigTokens(content[span[0]:span[1]])
+		values := make([]string, 0, len(tokens))
+		for _, token := range tokens {
+			values = append(values, token.text)
+		}
+		directives = append(directives, strings.Join(values, "\x00"))
+		offset = span[1]
+	}
+	rest.WriteString(content[offset:block.end])
+	tokens, _ := nginxConfigTokens(rest.String())
+	body := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		body = append(body, token.text)
+	}
+	sort.Strings(directives)
+	return body, directives
+}
+
 func (service *Service) preserveCustomCertificateConfig(site *models.Website, previous, rendered string) (string, error) {
 	configPath, err := service.ConfigFile(site)
 	if err != nil {
@@ -357,6 +464,9 @@ func (service *Service) preserveCustomCertificateConfig(site *models.Website, pr
 		return "", err
 	}
 	if merged, handled, err := mergeCertificateBindingConfig(previous, rendered, string(current)); handled || err != nil {
+		return merged, err
+	}
+	if merged, handled, err := mergeCertificateUnbindConfig(previous, rendered, string(current)); handled || err != nil {
 		return merged, err
 	}
 	return mergeWebsiteSettingsConfig(previous, rendered, string(current)), nil

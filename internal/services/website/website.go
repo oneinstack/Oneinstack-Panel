@@ -784,16 +784,9 @@ func List(param *input.WebsiteQueryParam) (*services.PaginatedResult[models.Webs
 	for _, certificate := range certificates {
 		certificatesByWebsite[certificate.WebsiteID] = certificate
 	}
-	var traffic []models.WebsiteTrafficDaily
-	today := time.Now().Format("2006-01-02")
-	if err := app.DB().
-		Where("website_id IN ? AND day = ?", websiteIDs, today).
-		Find(&traffic).Error; err != nil {
+	trafficByWebsite, err := websiteTrafficToday(app.DB(), websiteIDs)
+	if err != nil {
 		return nil, err
-	}
-	trafficByWebsite := make(map[int64]models.WebsiteTrafficDaily, len(traffic))
-	for _, record := range traffic {
-		trafficByWebsite[record.WebsiteID] = record
 	}
 	now := time.Now().UTC()
 	warningAt := now.Add(time.Duration(app.ONE_CONFIG.System.CertificateExpiryWarningDays) * 24 * time.Hour)
@@ -822,6 +815,19 @@ func List(param *input.WebsiteQueryParam) (*services.PaginatedResult[models.Webs
 		enrichConfiguredTLS(&result.Data[i])
 	}
 	return result, nil
+}
+
+func websiteTrafficToday(db *gorm.DB, websiteIDs []int64) (map[int64]models.WebsiteTrafficDaily, error) {
+	var traffic []models.WebsiteTrafficDaily
+	today := time.Now().Format("2006-01-02")
+	if err := db.Where("website_id IN ? AND day = ?", websiteIDs, today).Find(&traffic).Error; err != nil {
+		return nil, err
+	}
+	byWebsite := make(map[int64]models.WebsiteTrafficDaily, len(traffic))
+	for _, record := range traffic {
+		byWebsite[record.WebsiteID] = record
+	}
+	return byWebsite, nil
 }
 
 func Add(param *models.Website) error {

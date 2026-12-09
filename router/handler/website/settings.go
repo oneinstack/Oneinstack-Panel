@@ -37,7 +37,7 @@ func GetWebsiteSettings(c *gin.Context) {
 		core.HandleError(c, core.WrapError(err, core.ErrConfigError, "网站服务不可用"))
 		return
 	}
-	document, err := service.GetSettings(id)
+	document, err := service.GetSettingsWithTraffic(id)
 	if err != nil {
 		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "读取网站设置失败"))
 		return
@@ -109,8 +109,8 @@ func GetWebsiteLog(c *gin.Context) {
 		return
 	}
 	lineLimit, err := strconv.Atoi(c.DefaultQuery("lines", "200"))
-	if err != nil || lineLimit < 1 || lineLimit > 2000 {
-		core.HandleError(c, core.NewFieldError(core.ErrInvalidParameter, "lines 必须是 1 到 2000 之间的整数", "lines"))
+	if err != nil || lineLimit < 1 || lineLimit > websiteService.MaxWebsiteLogLines {
+		core.HandleError(c, core.NewFieldError(core.ErrInvalidParameter, "lines 必须是 1 到 5000 之间的整数", "lines"))
 		return
 	}
 	logType := strings.ToLower(strings.TrimSpace(c.DefaultQuery("type", "access")))

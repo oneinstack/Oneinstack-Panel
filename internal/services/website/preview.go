@@ -305,6 +305,9 @@ func (service *Service) PreviewSettingsUpdate(id int64, settings WebsiteSettings
 	if err != nil {
 		return WebsiteRuntimePreview{}, err
 	}
+	if err := validateProxyRunningDirectory(site, settings); err != nil {
+		return WebsiteRuntimePreview{}, err
+	}
 	if err := protectLegacyTemplate(site); err != nil {
 		return WebsiteRuntimePreview{}, err
 	}
