@@ -46,6 +46,12 @@ func ReconcileWebRuntimeMetadata(ctx context.Context, taskID string) error {
 		if row.InstallVersion != "" && row.InstallVersion != server.Version {
 			return errors.New("RUNTIME_VERSION_DRIFT: 当前 Web 版本与受管包记录不一致，请先显式迁移")
 		}
+		// Older installed rows can retain the fixed package and catalog version
+		// while losing install_version. Only restore it when that exact row and
+		// the verified unit executable agree; never use a recommended version.
+		if row.InstallVersion == "" && row.Version != server.Version {
+			return errors.New("RUNTIME_VERSION_DRIFT: 当前 Web 版本与原安装版本无法核对，请先显式迁移")
+		}
 		params := map[string]string{}
 		if row.RuntimeParamsJSON != "" {
 			if err := json.Unmarshal([]byte(row.RuntimeParamsJSON), &params); err != nil {
@@ -57,7 +63,7 @@ func ReconcileWebRuntimeMetadata(ctx context.Context, taskID string) error {
 		if err != nil {
 			return err
 		}
-		return app.DB().WithContext(ctx).Model(&row).Updates(map[string]any{"service_name": server.ServiceName, "runtime_version": server.Version, "runtime_params": string(encoded)}).Error
+		return app.DB().WithContext(ctx).Model(&row).Updates(map[string]any{"service_name": server.ServiceName, "install_version": server.Version, "runtime_version": server.Version, "runtime_params": string(encoded)}).Error
 	}
 	report, err := legacyoneinstack.ScanInstalled(ctx, app.DB(), "")
 	if err != nil {
