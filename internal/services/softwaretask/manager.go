@@ -1747,11 +1747,29 @@ func (m *Manager) validateExclusiveDatabaseInstall(component string) error {
 	if conflict == "" {
 		conflict = strings.TrimSpace(installed.Component)
 	}
-	return fmt.Errorf(
-		"cannot install %s while %s is installed; uninstall the conflicting component first",
-		component,
-		conflict,
-	)
+	return &InstallExclusivityError{Component: component, InstalledComponent: installed.Component, InstalledName: conflict}
+}
+
+// ValidateInstallExclusivity shares task submission's read-only conflict checks
+// with previews, before resolving/downloading a package or creating a task.
+func ValidateInstallExclusivity(db *gorm.DB, key string) error {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "webserver", "nginx", "tengine", "openresty", "caddy", "apache", "db", "mysql", "mariadb", "percona":
+	default:
+		return nil
+	}
+	if db == nil {
+		return errors.New("software task database is not initialized")
+	}
+	m := &Manager{db: db}
+	component, err := m.componentForKey(key)
+	if err != nil {
+		return err
+	}
+	if err := m.validateExclusiveWebServerInstall(component); err != nil {
+		return err
+	}
+	return m.validateExclusiveDatabaseInstall(component)
 }
 
 func (m *Manager) validateExclusiveWebServerInstall(component string) error {

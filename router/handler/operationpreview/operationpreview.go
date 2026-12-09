@@ -644,6 +644,7 @@ func handleSoftwareInstallPreviewError(c *gin.Context, err error, payload json.R
 		labels := map[string]string{
 			"nginx": "Nginx", "tengine": "Tengine", "openresty": "OpenResty",
 			"caddy": "Caddy", "apache": "Apache",
+			"mysql": "MySQL", "mariadb": "MariaDB", "percona": "Percona Server",
 		}
 		component, conflict := labels[exclusivityErr.Component], labels[exclusivityErr.InstalledComponent]
 		if component == "" || conflict == "" {
@@ -1149,7 +1150,7 @@ func normalizeSoftwareInstallPreviewPayload(ctx context.Context, payload json.Ra
 }
 
 func validateSoftwareInstallExclusivity(key string) error {
-	return softwaretask.ValidateWebServerInstallExclusivity(app.DB(), key)
+	return softwaretask.ValidateInstallExclusivity(app.DB(), key)
 }
 
 func normalizeSoftwareLifecyclePreviewPayload(ctx context.Context, operation string, payload json.RawMessage) (json.RawMessage, error) {
