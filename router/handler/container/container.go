@@ -1654,6 +1654,10 @@ func badRequest(c *gin.Context, err error) {
 }
 
 func operationError(c *gin.Context, err error) {
+	if containerService.DockerNetworkRulesMissing(err) {
+		core.HandleErrorWithStatus(c, http.StatusConflict, core.NewErrorWithDetail(core.ErrConflict, "Docker 网络规则链缺失", containerService.ContainerActionFailureDetail(err)))
+		return
+	}
 	if errors.Is(err, containerService.ErrImagePreflightUnavailable) {
 		core.HandleError(c, core.NewErrorWithDetail(core.ErrServiceUnavailable, "镜像预检暂不可用", "创建任务尚未入队，请检查网络或仓库认证，或先拉取本地镜像"))
 		return

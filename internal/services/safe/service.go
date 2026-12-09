@@ -80,7 +80,22 @@ func (s *Service) Status(ctx context.Context) (*output.IptablesStatus, error) {
 		Warning:          state.Warning, PanelPort: s.panelPort,
 	}
 	if ports, err := s.ProtectedWebsitePorts(ctx); err == nil {
-		status.ProtectedWebsitePorts = ports
+		status.ProtectedWebsitePorts = []int{}
+		if state.Enabled {
+			for _, port := range ports {
+				var rule models.IptablesRule
+				result := s.db.Where("protocol = ? AND strategy = ? AND ports = ? AND backend = ? AND state = ? AND (direction = ? OR direction = '') AND (ips = ? OR ips = '' OR ips IS NULL)", "tcp", "allow", strconv.Itoa(port), state.Name, 1, "in", "0.0.0.0/0").Order("id DESC").First(&rule)
+				if result.Error != nil && !errors.Is(result.Error, gorm.ErrRecordNotFound) {
+					return nil, result.Error
+				}
+				if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+					rule = models.IptablesRule{Backend: state.Name, Protocol: "tcp", Strategy: "allow", Ports: strconv.Itoa(port), IPs: "0.0.0.0/0", Protected: true, Direction: "in", RuleType: "port"}
+				}
+				if s.ruleExistsIn(ctx, &rule, state, false) {
+					status.ProtectedWebsitePorts = append(status.ProtectedWebsitePorts, port)
+				}
+			}
+		}
 	} else {
 		status.Warning = appendWarning(status.Warning, err.Error())
 	}
@@ -131,7 +146,7 @@ func (s *Service) Status(ctx context.Context) (*output.IptablesStatus, error) {
 			// enabled. Keep the stored-rule signal separate from the runtime
 			// protection signal so an inactive firewall cannot report a protected
 			// panel port.
-			status.PanelPortProtected = state.Enabled && s.ruleExists(ctx, &protectedRule, state)
+			status.PanelPortProtected = state.Enabled && s.ruleExistsIn(ctx, &protectedRule, state, false)
 		} else if !errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			return nil, result.Error
 		}
@@ -922,14 +937,20 @@ func (s *Service) ensureProtectedPort(ctx context.Context, state backendState, p
 }
 
 func (s *Service) ruleExists(ctx context.Context, rule *models.IptablesRule, state backendState) bool {
+	return s.ruleExistsIn(ctx, rule, state, true)
+}
+
+func (s *Service) ruleExistsIn(ctx context.Context, rule *models.IptablesRule, state backendState, permanent bool) bool {
 	switch rule.Backend {
 	case BackendUFW:
 		output, err := s.runner.Run(ctx, "ufw", "show", "added")
 		return err == nil && rule.Token != "" && strings.Contains(string(output), "oneinstack:"+rule.Token)
 	case BackendFirewalld:
 		command := "firewall-cmd"
-		permanent := true
 		if !state.Enabled {
+			if !permanent {
+				return false
+			}
 			if _, err := s.runner.LookPath("firewall-offline-cmd"); err != nil {
 				return false
 			}
@@ -957,7 +978,7 @@ func (s *Service) ruleExists(ctx context.Context, rule *models.IptablesRule, sta
 				}
 				// A public port rule also protects the entry port even if it
 				// was not created using the Panel's rich-rule representation.
-				if rule.Protected && rule.Protocol == "tcp" && rule.IPs == "0.0.0.0/0" && !strings.ContainsAny(rule.Ports, ",-") {
+				if rule.Protected && rule.Protocol == "tcp" && (strings.TrimSpace(rule.IPs) == "" || rule.IPs == "0.0.0.0/0") && !strings.ContainsAny(rule.Ports, ",-") {
 					fallback := []string{"--query-port=" + rule.Ports + "/tcp"}
 					for _, arg := range queryArgs {
 						if arg == "--permanent" {
@@ -972,7 +993,7 @@ func (s *Service) ruleExists(ctx context.Context, rule *models.IptablesRule, sta
 			if !query(args) {
 				return false
 			}
-			if state.Enabled {
+			if state.Enabled && permanent {
 				runtimeArgs := []string{}
 				for _, arg := range args {
 					if arg != "--permanent" {

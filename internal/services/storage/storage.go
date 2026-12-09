@@ -1113,6 +1113,13 @@ func RebuildLocalConnection(ctx context.Context, storageType string, readLocalCl
 	var existing models.Storage
 	err := app.DB().WithContext(ctx).Where("type = ? AND port = ? AND addr IN ?", storageType, port, []string{"127.0.0.1", "localhost", "::1"}).First(&existing).Error
 	if err == nil {
+		connection, loadErr := loadStorage(existing.ID)
+		if loadErr != nil {
+			return output.StorageConnection{}, errors.New("已有本机连接凭据无法读取，请编辑该连接；未覆盖原记录")
+		}
+		if err := testStorageConnectionContext(ctx, connection); err != nil {
+			return output.StorageConnection{}, errors.New("已有本机连接未通过实际连接验证，请检查服务、端口和凭据并编辑该连接；未覆盖原记录")
+		}
 		return storageConnectionOutput(&existing), nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {

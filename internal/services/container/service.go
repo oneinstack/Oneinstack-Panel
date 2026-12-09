@@ -1186,6 +1186,9 @@ func dockerDiagnosticSummary(message string) string {
 	message = redactContainerLogLine(strings.TrimSpace(message))
 	message = redactContainerCredentialURL(message)
 	message = redactContainerBearerToken(message)
+	if DockerNetworkRulesMissing(errors.New(message)) {
+		message += "；Docker 网络规则链缺失，请检查 daemon 与防火墙日志，在安排现有容器维护窗口后通过受控 Docker 服务操作恢复；面板不会自动重启 Docker"
+	}
 	const maxDiagnosticLength = 4096
 	if len(message) > maxDiagnosticLength {
 		return message[:maxDiagnosticLength] + "..."
@@ -1193,7 +1196,16 @@ func dockerDiagnosticSummary(message string) string {
 	return message
 }
 
-var containerCredentialURLPattern = regexp.MustCompile(`(?i)(https?://)([^/@\s]+):([^/@\s]+)@`)
+func DockerNetworkRulesMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return (strings.Contains(message, "iptables") || strings.Contains(message, "nft")) &&
+		strings.Contains(message, "docker") && (strings.Contains(message, "no chain") || strings.Contains(message, "does not exist") || strings.Contains(message, "chain not found"))
+}
+
+var containerCredentialURLPattern = regexp.MustCompile(`(?i)(https?://)([^/@\s]*):([^/@\s]+)@`)
 var containerBearerTokenPattern = regexp.MustCompile(`(?i)(bearer\s+)[^\s,;]+`)
 
 func redactContainerCredentialURL(message string) string {

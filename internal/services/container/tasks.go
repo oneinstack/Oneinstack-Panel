@@ -555,6 +555,8 @@ func (m *CreateTaskManager) run(taskID string) {
 		} else {
 			code := "DOCKER_OPERATION_FAILED"
 			switch {
+			case DockerNetworkRulesMissing(err):
+				code = "DOCKER_NETWORK_RULES_MISSING"
 			case errors.Is(err, ErrContainerNetworkAttachmentFailed):
 				code = "CONTAINER_NETWORK_ATTACHMENT_FAILED"
 			case errors.Is(err, ErrContainerNetworkAlreadyAttached):
@@ -597,6 +599,8 @@ func (m *CreateTaskManager) composeLineEmitter(taskID, operation string) func(st
 
 func composeTaskFailure(err error) (string, string) {
 	switch {
+	case DockerNetworkRulesMissing(err):
+		return "DOCKER_NETWORK_RULES_MISSING", dockerDiagnosticSummary(err.Error())
 	case errors.Is(err, ErrComposePortConflict):
 		return "COMPOSE_PORT_CONFLICT", "宿主机端口已被占用，请为 Compose 服务分配不同的宿主机端口后重试"
 	case errors.Is(err, ErrComposeDatabaseMigration):

@@ -60,7 +60,7 @@ func (service *Service) ConfigureLogRotation(ctx context.Context) error {
 	var body strings.Builder
 	body.WriteString(logRotationMarker)
 	for _, pattern := range []string{"*_access.log", "*_error.log", "*-access.log", "*-error.log", "access.log", "error.log"} {
-		fmt.Fprintf(&body, "\"%s/%s\" ", root, pattern)
+		fmt.Fprintf(&body, "\"%s\" ", filepath.Join(root, pattern))
 	}
 	fmt.Fprintf(&body, `{
     daily

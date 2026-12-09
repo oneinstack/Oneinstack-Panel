@@ -58,16 +58,37 @@ PROMPT_COMMAND=_one_terminal_prompt_sync
 if [ "${ONEINSTACK_TERMINAL_AUDIT:-}" = pipe ]; then
   command -v base64 >/dev/null 2>&1 && command -v tr >/dev/null 2>&1 || exit 125
   set +T
-  _one_terminal_command_audit() {
-    case "$1" in _one_terminal_prompt_sync) return ;; esac
-    local encoded ack
-    encoded=$(printf '%s' "$1" | command base64 | command tr -d '\r\n')
-    [ -n "$encoded" ] || exit 125
-    printf '%s\n' "$encoded" >&3 || exit 125
+  _one_terminal_audit_sequence=0
+  _one_terminal_audit_pending=
+  _one_terminal_audit_send() {
+    local ack
+    printf '%s\n' "$1" >&3 || exit 125
     IFS= read -r ack <&4 || exit 125
     [ "$ack" = OK ] || exit 125
   }
-  trap '_one_terminal_command_audit "$BASH_COMMAND"' DEBUG
+  _one_terminal_audit_complete() {
+    local status="$1" directory
+    [ -n "$_one_terminal_audit_pending" ] || return 0
+    directory=$(printf '%s' "$PWD" | command base64 | command tr -d '\r\n')
+    _one_terminal_audit_send "$(printf 'complete\t%s\t%s\t%s' "$_one_terminal_audit_pending" "$status" "$directory")"
+    _one_terminal_audit_pending=
+  }
+  _one_terminal_command_audit() {
+    case "$1" in
+      _one_terminal_prompt_sync) _one_terminal_audit_complete "$2"; return ;;
+      _one_terminal_audit_complete*) return ;;
+    esac
+    local encoded directory
+    _one_terminal_audit_complete "$2"
+    encoded=$(printf '%s' "$1" | command base64 | command tr -d '\r\n')
+    directory=$(printf '%s' "$PWD" | command base64 | command tr -d '\r\n')
+    [ -n "$encoded" ] || exit 125
+    _one_terminal_audit_sequence=$((_one_terminal_audit_sequence + 1))
+    _one_terminal_audit_send "$(printf 'submit\t%s\t%s\t%s' "$_one_terminal_audit_sequence" "$directory" "$encoded")"
+    _one_terminal_audit_pending=$_one_terminal_audit_sequence
+  }
+  trap '_one_terminal_audit_complete "$?"' EXIT
+  trap '_one_terminal_command_audit "$BASH_COMMAND" "$?"' DEBUG
 fi
 `
 )

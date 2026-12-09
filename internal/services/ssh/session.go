@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,7 +54,7 @@ var (
 			`${1}[REDACTED]`,
 		},
 		{
-			regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^:/\s]+:)[^@\s]+(@)`),
+			regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^:/\s]*:)[^@\s]+(@)`),
 			`${1}[REDACTED]${2}`,
 		},
 	}
@@ -369,6 +370,37 @@ func (session *TerminalSession) auditCommand(command string) error {
 
 func terminalAuditCommandMessage(command string) string {
 	return "command=" + truncateTerminalAuditCommand(redactTerminalCommand(command))
+}
+
+func terminalAuditDirectory(directory string) string {
+	directory = normalizeSubmittedCommand([]byte(directory))
+	if len(directory) > 80 {
+		directory = directory[:80]
+		for !utf8.ValidString(directory) {
+			directory = directory[:len(directory)-1]
+		}
+		directory += "..."
+	}
+	return strconv.Quote(directory)
+}
+
+func (session *TerminalSession) auditCommandSubmit(id uint64, directory, command string) error {
+	prefix := fmt.Sprintf("commandId=%d cwd=%s command=", id, terminalAuditDirectory(directory))
+	text := truncateTerminalAuditCommand(redactTerminalCommand(command))
+	limit := 255 - len(prefix)
+	if len(text) > limit {
+		text = text[:limit]
+		for !utf8.ValidString(text) {
+			text = text[:len(text)-1]
+		}
+	}
+	if err := session.manager.appendAudit(session, "terminal.command.submit", "success", prefix+text); err != nil {
+		return err
+	}
+	session.manager.mu.Lock()
+	session.info.Commands++
+	session.manager.mu.Unlock()
+	return nil
 }
 
 func redactTerminalCommand(command string) string {
