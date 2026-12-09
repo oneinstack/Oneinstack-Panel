@@ -769,6 +769,7 @@ func BatchAction(c *gin.Context) {
 	items := make([]gin.H, 0, len(request.IDs))
 	for _, id := range request.IDs {
 		item := gin.H{"id": id, "action": request.Action}
+		startedAfter := time.Now()
 		if err := service.ContainerAction(ctx, id, request.Action, request.Force, request.Confirm); err != nil {
 			item["success"] = false
 			if errors.Is(err, containerService.ErrContainerActionFailed) &&
@@ -789,7 +790,7 @@ func BatchAction(c *gin.Context) {
 			recordAction(c, "container.batch."+strings.ToLower(request.Action), status, err)
 		} else {
 			item["success"] = true
-			if state, failed, err := observeContainerActionState(ctx, c, id, request.Action); err != nil {
+			if state, failed, err := observeContainerActionState(ctx, c, id, request.Action, startedAfter); err != nil {
 				item["success"] = false
 				item["error"] = containerBatchError(c, err)
 				item["errorCode"] = core.ErrInternalError
@@ -842,6 +843,7 @@ func Action(c *gin.Context) {
 	}
 	ctx, cancel := requestContext(c)
 	defer cancel()
+	startedAfter := time.Now()
 	if err := service.ContainerAction(ctx, c.Param("id"), request.Action, request.Force, request.Confirm); err != nil {
 		if errors.Is(err, containerService.ErrContainerActionFailed) &&
 			!errors.Is(err, containerService.ErrRuntimeUnavailable) &&
@@ -854,7 +856,7 @@ func Action(c *gin.Context) {
 		operationError(c, err)
 		return
 	}
-	state, failed, err := observeContainerActionState(ctx, c, c.Param("id"), request.Action)
+	state, failed, err := observeContainerActionState(ctx, c, c.Param("id"), request.Action, startedAfter)
 	if err != nil {
 		recordAction(c, "container."+strings.ToLower(request.Action), http.StatusInternalServerError, err)
 		operationError(c, err)
@@ -875,12 +877,12 @@ func Action(c *gin.Context) {
 	core.HandleSuccess(c, result)
 }
 
-func observeContainerActionState(ctx context.Context, c *gin.Context, id, action string) (gin.H, bool, error) {
+func observeContainerActionState(ctx context.Context, c *gin.Context, id, action string, startedAfter ...time.Time) (gin.H, bool, error) {
 	action = strings.ToLower(strings.TrimSpace(action))
 	if action != "start" && action != "restart" {
 		return nil, false, nil
 	}
-	observed, err := service.ObserveContainerAction(ctx, id)
+	observed, err := service.ObserveContainerAction(ctx, id, startedAfter...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -901,6 +903,9 @@ func observeContainerActionState(ctx context.Context, c *gin.Context, id, action
 		"stateObserved":    true,
 		"stateFailed":      failed,
 		"actionSucceeded":  !failed,
+	}
+	if observed.AutoRemoved {
+		result["autoRemoved"] = true
 	}
 	if observed.Error != "" {
 		result["dockerError"] = containerService.ContainerActionFailureDetail(errors.New(observed.Error))

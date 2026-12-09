@@ -121,6 +121,7 @@ type ActionRequest struct {
 
 type ContainerActionState struct {
 	Status           string
+	AutoRemoved      bool
 	Running          bool
 	Paused           bool
 	ExitCode         int
@@ -1047,7 +1048,7 @@ func (s *Service) ContainerAction(ctx context.Context, id, action string, force,
 // The action command itself can finish before the container's main process has
 // finished initializing, so observing only the command exit status can leave
 // callers displaying a stale running state.
-func (s *Service) ObserveContainerAction(ctx context.Context, id string) (ContainerActionState, error) {
+func (s *Service) ObserveContainerAction(ctx context.Context, id string, startedAfter ...time.Time) (ContainerActionState, error) {
 	id, err := validateReference(id)
 	if err != nil {
 		return ContainerActionState{}, err
@@ -1062,6 +1063,14 @@ func (s *Service) ObserveContainerAction(ctx context.Context, id string) (Contai
 	var runningSince time.Time
 	for {
 		state, inspectErr := s.inspectContainerState(observeCtx, id)
+		if inspectErr != nil && len(startedAfter) == 1 {
+			// A short-lived --rm container can finish before the first inspect.
+			// Require this exact start/die/destroy sequence and its exit code;
+			// a missing container alone never means startup succeeded.
+			if completed, found := s.observeRemovedContainer(observeCtx, id, startedAfter[0]); found {
+				return completed, nil
+			}
+		}
 		if inspectErr == nil {
 			last = state
 			if state.NetworkExpected && !state.NetworkConnected && state.Status != "created" {
@@ -1100,6 +1109,52 @@ func (s *Service) ObserveContainerAction(ctx context.Context, id string) (Contai
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *Service) observeRemovedContainer(ctx context.Context, id string, since time.Time) (ContainerActionState, bool) {
+	if len(id) != 64 || strings.Trim(id, "0123456789abcdef") != "" || since.IsZero() || since.After(time.Now()) || time.Since(since) > 2*time.Minute {
+		return ContainerActionState{}, false
+	}
+	output, err := s.run(ctx, "events", "--since", since.UTC().Format(time.RFC3339Nano), "--until", time.Now().UTC().Format(time.RFC3339Nano), "--filter", "type=container", "--filter", "container="+id, "--format", "{{json .}}")
+	if err != nil {
+		return ContainerActionState{}, false
+	}
+	var started, died, destroyed int64
+	exitCode := -1
+	for _, line := range strings.Split(output, "\n") {
+		var event struct {
+			Action   string `json:"Action"`
+			TimeNano int64  `json:"timeNano"`
+			Actor    struct {
+				ID         string            `json:"ID"`
+				Attributes map[string]string `json:"Attributes"`
+			} `json:"Actor"`
+		}
+		if json.Unmarshal([]byte(line), &event) != nil || event.Actor.ID != id || event.TimeNano < since.UnixNano() {
+			continue
+		}
+		switch event.Action {
+		case "start":
+			started, died, destroyed, exitCode = event.TimeNano, 0, 0, -1
+		case "die":
+			code, err := strconv.Atoi(event.Actor.Attributes["exitCode"])
+			if started > 0 && event.TimeNano >= started && err == nil && code >= 0 && code <= 255 {
+				died, exitCode = event.TimeNano, code
+			}
+		case "destroy":
+			if died > 0 && event.TimeNano >= died {
+				destroyed = event.TimeNano
+			}
+		}
+	}
+	if destroyed == 0 || exitCode < 0 {
+		return ContainerActionState{}, false
+	}
+	status := "removed"
+	if exitCode != 0 {
+		status = "exited"
+	}
+	return ContainerActionState{Status: status, AutoRemoved: true, ExitCode: exitCode}, true
 }
 
 func (s *Service) inspectContainerState(ctx context.Context, id string) (ContainerActionState, error) {
