@@ -324,6 +324,11 @@ func GetSoftware(c *gin.Context) {
 	locale := middleware.RequestLocale(c)
 	for index := range data.Data {
 		data.Data[index].SecurityWarning = i18n.LocalizeBusinessText(locale, data.Data[index].SecurityWarning)
+		for _, availability := range []*output.SoftwareActionAvailability{data.Data[index].InstallAvailability, data.Data[index].UpgradeAvailability} {
+			if availability != nil {
+				availability.Message = i18n.LocalizeSoftwareActionReason(locale, availability.Code, availability.Message)
+			}
+		}
 		data.Data[index].Describe = i18n.LocalizeSoftwareDescription(
 			locale,
 			data.Data[index].Key,

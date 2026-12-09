@@ -610,6 +610,8 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 	versionOptions := make(map[string][]output.VersionOption)
 	var installedPHPRows []models.Software
 	versionLines := make(map[string][]string)
+	catalogActive := make(map[string]bool)
+	hostHasPackage := make(map[string]bool)
 	keys := make([]string, 0, len(paginated.Data))
 	for _, item := range paginated.Data {
 		keys = append(keys, item.Key)
@@ -626,9 +628,15 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 			if row.Key == "php" && row.Installed {
 				installedPHPRows = append(installedPHPRows, row)
 			}
+			if row.CatalogVisible && row.Installable {
+				catalogActive[row.Key] = true
+			}
 			installable := row.Installable
 			if row.CatalogManaged {
 				installable = installable && strings.TrimSpace(row.LatestPackageVersion) != ""
+			}
+			if row.CatalogVisible && installable {
+				hostHasPackage[row.Key] = true
 			}
 			versionOptions[row.Key] = append(versionOptions[row.Key], output.VersionOption{
 				Version:            row.Version,
@@ -790,7 +798,7 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		normalizeMinIOVersionPresentation(&groupedResults[i])
 		normalizeTengineVersionPresentation(&groupedResults[i])
 		defaultVersion := strings.TrimSpace(groupedResults[i].RecommendedVersion)
-		if defaultVersion == "" && groupedResults[i].Installed {
+		if defaultVersion == "" && groupedResults[i].Installed && slices.Contains(groupedResults[i].Versions, groupedResults[i].InstallVersion) {
 			defaultVersion = strings.TrimSpace(groupedResults[i].InstallVersion)
 		}
 		if defaultVersion != "" {
@@ -841,6 +849,7 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		if port := strings.TrimSpace(installParameterValues["port"]); port != "" {
 			groupedResults[i].Port = port
 		}
+		normalizeActionAvailability(&groupedResults[i], catalogActive[item.Key], hostHasPackage[item.Key])
 		if groupedResults[i].Status == models.Soft_Status_Err {
 			if failedTask, exists := failedTaskByKey[item.Key]; exists {
 				groupedResults[i].FailureMessage = strings.TrimSpace(failedTask.ErrorMessage)

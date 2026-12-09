@@ -87,7 +87,17 @@ func dockerDependencyProbe(ctx context.Context, binary, config string, args ...s
 }
 
 func qualifiedComposeEngine(ctx context.Context, binary, config string, serverJSON []byte) bool {
-	const root = "/usr/local/lib/oneinstack/docker/29.10.1-oneinstack-security1-r5/bin"
+	link, err := os.Readlink("/usr/local/bin/docker")
+	if err != nil {
+		return false
+	}
+	root := filepath.Dir(link)
+	switch root {
+	case "/usr/local/lib/oneinstack/docker/29.10.1-oneinstack-security1-r5/bin",
+		"/usr/local/libexec/oneinstack/docker/29.10.1-oneinstack-security1-r5/bin":
+	default:
+		return false
+	}
 	expected := map[string]map[string]string{
 		"amd64": {
 			"containerd":              "cd99cb72f234398e57363783e12f70fb8006f5d652c6176d6486bb60fc15f77b",
