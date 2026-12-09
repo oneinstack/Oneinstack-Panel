@@ -29,30 +29,36 @@ func (collector *ComponentHealthCollector) CollectServiceHealth(
 	if collector == nil || collector.database == nil {
 		return nil, errors.New("component health database is not initialized")
 	}
-	definitions, err := InstalledComponentServices(collector.database)
+	definitions, err := InstalledComponentServices(collector.database.WithContext(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list installed component services: %w", err)
 	}
-	keys := make([]string, 0, len(definitions))
-	for _, definition := range definitions {
-		keys = append(keys, definition.SoftwareKey)
-	}
 	var installedRows []models.Software
-	if err := collector.database.
-		Where("`key` IN ? AND installed = ?", keys, true).
-		Order("install_time DESC").
+	if err := collector.database.WithContext(ctx).
+		Where("installed = ?", true).
+		Order("install_time DESC, id DESC").
 		Find(&installedRows).Error; err != nil {
 		return nil, fmt.Errorf("list installed component services: %w", err)
 	}
-	installedByKey := make(map[string]models.Software, len(installedRows))
+	installedByIdentity := make(map[string]models.Software, len(installedRows))
 	for _, row := range installedRows {
-		if _, exists := installedByKey[row.Key]; exists {
+		candidate := strings.TrimSpace(row.Component)
+		if candidate == "" {
+			candidate = strings.TrimSpace(row.Key)
+		}
+		legacy, legacyErr := NormalizeServiceComponent(candidate)
+		definition, err := serviceDefinitionFromRow(row, legacy, legacyErr)
+		if err != nil {
 			continue
 		}
-		installedByKey[row.Key] = row
+		identity := definition.Component + "\x00" + definition.ServiceName
+		if _, exists := installedByIdentity[identity]; exists {
+			continue
+		}
+		installedByIdentity[identity] = row
 	}
 	var activeTasks []models.SoftwareTask
-	if err := collector.database.
+	if err := collector.database.WithContext(ctx).
 		Where("status IN ?", models.ActiveSoftwareTaskStatuses()).
 		Order("created_at DESC").
 		Find(&activeTasks).Error; err != nil {
@@ -77,12 +83,19 @@ func (collector *ComponentHealthCollector) CollectServiceHealth(
 			Severity:     componentHealthSeverity(definition.Component),
 			CheckedAt:    checkedAt,
 		}
-		installed, exists := installedByKey[definition.SoftwareKey]
-		if !exists || !componentMatchesDefinition(installed.Component, definition.Component) {
+		installed, exists := installedByIdentity[definition.Component+"\x00"+definition.ServiceName]
+		if !exists {
 			observations[index] = observation
 			continue
 		}
 		observation.Installed = true
+		if definition.ServiceName == "" {
+			observation.Healthy = false
+			observation.ServiceState = "unknown"
+			observation.Error = "组件服务身份未验证，请刷新发现并确认实际服务单元"
+			observations[index] = observation
+			continue
+		}
 		observation.SoftwareVersion = strings.TrimSpace(installed.InstallVersion)
 		if observation.SoftwareVersion == "" {
 			observation.SoftwareVersion = strings.TrimSpace(installed.Version)

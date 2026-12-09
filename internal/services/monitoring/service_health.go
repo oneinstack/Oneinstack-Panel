@@ -116,8 +116,17 @@ func normalizeComponentHealthObservation(
 	observation.SubState = strings.ToLower(truncateText(observation.SubState, 32))
 	observation.Error = truncateText(observation.Error, 512)
 	if observation.Component == "" || observation.DisplayName == "" ||
-		observation.SoftwareKey == "" || observation.ServiceName == "" {
+		observation.SoftwareKey == "" {
 		return errors.New("component service health observation identity is incomplete")
+	}
+	// An unverified legacy service must be visible as unhealthy without stopping
+	// unrelated observations or inventing a unit identity for it.
+	if observation.Installed && observation.ServiceName == "" {
+		observation.Healthy, observation.Busy = false, false
+		observation.ServiceState = "unknown"
+		if observation.Error == "" {
+			observation.Error = "组件服务身份未验证，请刷新发现并确认实际服务单元"
+		}
 	}
 	if observation.CheckedAt.IsZero() {
 		observation.CheckedAt = now.UTC()

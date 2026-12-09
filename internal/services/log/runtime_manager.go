@@ -30,9 +30,11 @@ const (
 )
 
 var (
-	credentialPattern = regexp.MustCompile(`(?i)(authorization|cookie|password|passwd|pwd|token|secret)(["']?\s*[:=]\s*["']?)([^,"'\s;]+)`)
-	bearerPattern     = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
-	sourcePattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	credentialPattern       = regexp.MustCompile(`(?i)(authorization|cookie|password|passwd|pwd|token|secret)(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^,\s;]+)`)
+	credentialURLPattern    = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^:/\s]*:)[^@\s]+(@)`)
+	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:authorization|cookie)\s*:\s*).*`)
+	bearerPattern           = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
+	sourcePattern           = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
 
 type EntryInput struct {
@@ -556,6 +558,9 @@ func normalizeSource(source string) string {
 }
 
 func sanitizeMessage(message string) string {
+	if strings.Contains(message, "-----BEGIN") && strings.Contains(message, "PRIVATE KEY-----") {
+		return "[REDACTED: private key material]"
+	}
 	message = strings.Map(func(character rune) rune {
 		if character == '\t' {
 			return ' '
@@ -566,7 +571,9 @@ func sanitizeMessage(message string) string {
 		return character
 	}, strings.TrimSpace(message))
 	message = bearerPattern.ReplaceAllString(message, "Bearer [REDACTED]")
+	message = credentialURLPattern.ReplaceAllString(message, "${1}[REDACTED]${2}")
 	message = credentialPattern.ReplaceAllString(message, "${1}${2}[REDACTED]")
+	message = credentialHeaderPattern.ReplaceAllString(message, "${1}[REDACTED]")
 	if len(message) > maxMessageBytes {
 		message = message[:maxMessageBytes]
 		for !utf8.ValidString(message) {

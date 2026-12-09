@@ -203,7 +203,10 @@ func NewManager(
 		if _, collectErr := manager.CollectNow(ctx); collectErr != nil {
 			log.Printf("monitor metric collection failed: %v", collectErr)
 		}
-		if healthErr := manager.CheckServiceHealth(ctx); healthErr != nil {
+		cancel()
+		healthContext, healthCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer healthCancel()
+		if healthErr := manager.CheckServiceHealth(healthContext); healthErr != nil {
 			log.Printf("component service health collection failed: %v", healthErr)
 		}
 	}); err != nil {
@@ -253,7 +256,10 @@ func (manager *Manager) Start() {
 			if _, err := manager.CollectNow(ctx); err != nil {
 				log.Printf("initial monitor metric collection failed: %v", err)
 			}
-			if err := manager.CheckServiceHealth(ctx); err != nil {
+			cancel()
+			healthContext, healthCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer healthCancel()
+			if err := manager.CheckServiceHealth(healthContext); err != nil {
 				log.Printf("initial component service health collection failed: %v", err)
 			}
 		}()

@@ -1,6 +1,7 @@
 package log
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,33 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Read-only, fixed-unit diagnostics remain available when Panel's log DB fails.
+func JournalRuntimeLogs(c *gin.Context) {
+	for field := range c.Request.URL.Query() {
+		if field != "limit" {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "系统日志快照仅支持 limit 参数", field))
+			return
+		}
+	}
+	limit := 200
+	if raw := c.Query("limit"); raw != "" {
+		var err error
+		limit, err = strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > 1000 {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "limit 必须为 1 到 1000 的整数", "limit"))
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 9*time.Second)
+	defer cancel()
+	result, err := logservice.ReadPanelJournal(ctx, limit)
+	if err != nil {
+		core.HandleErrorWithStatus(c, http.StatusServiceUnavailable, core.NewErrorWithDetail(core.ErrServiceUnavailable, "面板系统日志暂不可用", err.Error()))
+		return
+	}
+	core.HandleSuccess(c, result)
+}
+
 func ListRuntimeLogs(c *gin.Context) {
 	manager, ok := runtimeManager(c)
 	if !ok {
@@ -27,7 +55,7 @@ func ListRuntimeLogs(c *gin.Context) {
 	}
 	result, err := manager.Query(filter)
 	if err != nil {
-		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "查询运行日志失败"))
+		core.HandleErrorWithStatus(c, http.StatusServiceUnavailable, core.NewErrorWithDetail(core.ErrServiceUnavailable, "运行日志存储暂不可用", "可点击“查看系统日志”独立诊断；数据库日志未被删除，也未作为空结果返回。"))
 		return
 	}
 	core.HandleSuccess(c, result)
@@ -40,7 +68,7 @@ func RuntimeLogStats(c *gin.Context) {
 	}
 	result, err := manager.Stats()
 	if err != nil {
-		core.HandleError(c, core.WrapError(err, core.ErrInternalError, "查询运行日志统计失败"))
+		core.HandleErrorWithStatus(c, http.StatusServiceUnavailable, core.NewErrorWithDetail(core.ErrServiceUnavailable, "运行日志统计暂不可用", "日志数据库读取失败，缺失统计不会作为 0 返回；可通过系统日志独立诊断。"))
 		return
 	}
 	core.HandleSuccess(c, result)
@@ -164,10 +192,19 @@ func runtimeFilter(c *gin.Context) (logservice.QueryFilter, error) {
 		return logservice.QueryFilter{}, err
 	}
 	limit := 200
-	if value := strings.TrimSpace(c.Query("limit")); value != "" {
+	limitField, value := "limit", strings.TrimSpace(c.Query("limit"))
+	if legacy := strings.TrimSpace(c.Query("lines")); legacy != "" {
+		if value != "" && value != legacy {
+			return logservice.QueryFilter{}, core.NewFieldError(core.ErrBadRequest, "lines 与 limit 必须一致", "lines")
+		}
+		if value == "" {
+			value, limitField = legacy, "lines"
+		}
+	}
+	if value != "" {
 		limit, err = strconv.Atoi(value)
 		if err != nil || limit < 1 || limit > 1000 {
-			return logservice.QueryFilter{}, errors.New("limit 必须是 1 到 1000 的整数")
+			return logservice.QueryFilter{}, core.NewFieldError(core.ErrBadRequest, "日志条数必须是 1 到 1000 的整数", limitField)
 		}
 	}
 	startAt, err := optionalTime(c.Query("startAt"))
@@ -185,7 +222,13 @@ func runtimeFilter(c *gin.Context) (logservice.QueryFilter, error) {
 		Query:   strings.TrimSpace(c.Query("q")),
 		StartAt: startAt, EndAt: endAt,
 	}
+	if filter.Source == "one" {
+		filter.Source = "panel"
+	}
 	if err := logservice.ValidateFilter(&filter); err != nil {
+		if strings.Contains(err.Error(), "source") {
+			return logservice.QueryFilter{}, core.NewFieldError(core.ErrBadRequest, "source 日志来源格式无效", "source")
+		}
 		return logservice.QueryFilter{}, err
 	}
 	return filter, nil
@@ -218,5 +261,10 @@ func optionalTime(value string) (time.Time, error) {
 }
 
 func writeBadRequest(c *gin.Context, err error) {
+	var appErr *core.AppError
+	if errors.As(err, &appErr) {
+		core.HandleError(c, appErr)
+		return
+	}
 	core.HandleError(c, core.NewErrorWithDetail(core.ErrBadRequest, "运行日志查询参数格式不正确", err.Error()))
 }

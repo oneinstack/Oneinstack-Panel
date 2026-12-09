@@ -457,6 +457,7 @@ func SetupRouter() *gin.Engine {
 	{
 		logg.GET("/runtime", logHandler.ListRuntimeLogs)
 		logg.GET("/runtime/stats", logHandler.RuntimeLogStats)
+		logg.GET("/runtime/journal", logHandler.JournalRuntimeLogs)
 		logg.GET("/runtime/stream", logHandler.StreamRuntimeLogs)
 	}
 
