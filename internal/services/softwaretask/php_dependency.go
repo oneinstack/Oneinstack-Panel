@@ -15,18 +15,29 @@ import (
 	"oneinstack/internal/services/website"
 )
 
-// Keep the default/external PHP protection. Only a precisely identified managed
-// parallel slot can be released while an independently verified Web server runs.
+// Keep the default PHP protection. An adopted instance or managed parallel
+// slot requires a version-specific dependency check.
 func (m *Manager) phpRuntimeDependency(ctx context.Context, version string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	version = strings.TrimSpace(version)
+	row, err := softwareService.InstalledRuntime(m.db, "php", version, nil)
+	if err == nil && version != "" && row.Origin == legacyoneinstack.Origin {
+		c, err := legacyoneinstack.DecodeComponent(row.LegacyMetadata)
+		if err != nil || c.Version != version || c.Service != row.ServiceName {
+			return &RuntimeDependencyBusyError{Reason: "无法核实旧 PHP 的服务归属，请刷新接管信息"}
+		}
+		if err := softwareService.CheckAdoptedPHPDependencies(ctx, m.db, c); err != nil {
+			return &RuntimeDependencyBusyError{Reason: err.Error()}
+		}
+		return nil
+	}
 	owners := activeRuntimeGroupOwners(ctx, "web-server", "")
 	if len(owners) == 0 {
 		return nil
 	}
 	blocked := &RuntimeDependencyBusyError{OwnerService: owners[0].ServiceName}
-	row, err := softwareService.InstalledRuntime(m.db, "php", strings.TrimSpace(version), nil)
-	if err != nil || strings.TrimSpace(version) == "" || row.Origin == legacyoneinstack.Origin {
+	if err != nil || version == "" || row.Origin == legacyoneinstack.Origin {
 		return blocked
 	}
 	values, err := componentstate.ParsePHPRuntimeParameters(row.RuntimeParamsJSON)

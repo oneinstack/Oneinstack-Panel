@@ -1,5 +1,7 @@
 package input
 
+import "encoding/json"
+
 type LoginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
@@ -18,15 +20,19 @@ type ResetPasswordRequest struct {
 }
 
 type AccessCreateUserRequest struct {
-	Username           string   `json:"username"`
-	Password           string   `json:"password"`
-	RoleCodes          []string `json:"roleCodes"`
-	IsAdmin            bool     `json:"isAdmin"`
-	MustChangePassword *bool    `json:"mustChangePassword"`
+	AccessAssignRolesRequest
+	Username           string `json:"username"`
+	Password           string `json:"password"`
+	IsAdmin            bool   `json:"isAdmin"`
+	MustChangePassword *bool  `json:"mustChangePassword"`
 }
 
 type AccessAssignRolesRequest struct {
-	RoleCodes []string `json:"roleCodes"`
+	RoleCodes []string        `json:"roleCodes"`
+	RoleKeys  []string        `json:"roleKeys"`
+	Roles     []string        `json:"roles"`
+	RoleIDs   json.RawMessage `json:"roleIds"`
+	Role      json.RawMessage `json:"role"`
 }
 
 type AccessRoleRequest struct {

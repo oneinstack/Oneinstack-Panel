@@ -6,9 +6,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const PHPRuntimeErrorParameter = "oneinstack-php-runtime-error"
+
+// WebServerConfigMu serializes Web configuration publication with the final
+// PHP dependency check and service action.
+var WebServerConfigMu sync.Mutex
 
 var phpExactVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 

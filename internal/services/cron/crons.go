@@ -63,6 +63,13 @@ type ScheduleValidationError struct {
 
 func (e *ScheduleValidationError) Error() string { return "invalid cron schedule: " + e.Reason }
 
+type JobFieldError struct {
+	Field  string
+	Reason string
+}
+
+func (err *JobFieldError) Error() string { return err.Field + ": " + err.Reason }
+
 type CronService struct {
 	cron   *cron.Cron
 	parser cron.Parser
@@ -157,7 +164,7 @@ func (cs *CronService) validateJob(job *models.CronJob) error {
 		job.TaskType = TaskTypeShell
 	}
 	if job.Name == "" || len(job.Name) > 128 {
-		return errors.New("task name must contain 1 to 128 characters")
+		return &JobFieldError{Field: "name", Reason: "name 必须包含 1–128 个字符"}
 	}
 	switch job.TaskType {
 	case TaskTypeShell:
@@ -166,7 +173,7 @@ func (cs *CronService) validateJob(job *models.CronJob) error {
 		job.TemplateParams = nil
 		if job.Command == "" || len(job.Command) > 64*1024 ||
 			strings.IndexByte(job.Command, 0) >= 0 {
-			return errors.New("task command must contain 1 to 65536 valid characters")
+			return &JobFieldError{Field: "command", Reason: "command 必须包含 1–65536 个有效字符"}
 		}
 	case TaskTypeTemplate:
 		templateID, parameters, err := normalizeTemplate(job.TemplateID, job.TemplateParams)
@@ -180,10 +187,10 @@ func (cs *CronService) validateJob(job *models.CronJob) error {
 		}
 		job.Command = ""
 	default:
-		return errors.New("task type must be shell or template")
+		return &JobFieldError{Field: "task_type", Reason: "task_type 只能是 shell 或 template"}
 	}
 	if job.Description != "" && len(job.Description) > 512 {
-		return errors.New("task description cannot exceed 512 characters")
+		return &JobFieldError{Field: "description", Reason: "description 不能超过 512 个字符"}
 	}
 	schedules := splitSchedules(job.Schedule)
 	if len(schedules) == 0 || len(schedules) > 10 {
@@ -198,13 +205,13 @@ func (cs *CronService) validateJob(job *models.CronJob) error {
 		job.TimeoutSeconds = int(defaultTaskTimeout.Seconds())
 	}
 	if job.TimeoutSeconds < 1 || job.TimeoutSeconds > int(maxTaskTimeout.Seconds()) {
-		return errors.New("task timeout must be between 1 and 86400 seconds")
+		return &JobFieldError{Field: "timeout_seconds", Reason: "timeout_seconds 必须在 1–86400 秒之间"}
 	}
 	if job.ConcurrencyPolicy == "" {
 		job.ConcurrencyPolicy = "forbid"
 	}
 	if job.ConcurrencyPolicy != "forbid" {
-		return errors.New("only the forbid concurrency policy is currently supported")
+		return &JobFieldError{Field: "concurrency_policy", Reason: "concurrency_policy 目前只支持 forbid"}
 	}
 	return nil
 }

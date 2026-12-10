@@ -467,6 +467,7 @@ func SetupRouter() *gin.Engine {
 		auditg.GET("/events", auditHandler.ListEvents)
 		auditg.GET("/events/:id", auditHandler.GetEvent)
 		auditg.GET("/stats", auditHandler.GetStats)
+		auditg.GET("/checkpoint", auditHandler.GetCheckpoint)
 		auditg.GET("/export", middleware.RequirePermission("audit.export"), auditHandler.ExportEvents)
 		auditg.POST("/verify", middleware.RequirePermission("audit.verify"), auditHandler.VerifyChain)
 	}
@@ -585,6 +586,7 @@ func SetupRouter() *gin.Engine {
 		monitoringg.GET("/metrics", middleware.RequirePermission(accessservice.PermissionMonitoringRead), monitoringHandler.Metrics)
 		monitoringg.GET("/history", middleware.RequirePermission(accessservice.PermissionMonitoringRead), monitoringHandler.History)
 		monitoringg.GET("/rules", middleware.RequirePermission(accessservice.PermissionMonitoringRead), monitoringHandler.ListRules)
+		monitoringg.GET("/rules/:id", middleware.RequirePermission(accessservice.PermissionMonitoringRead), monitoringHandler.GetRule)
 		monitoringg.POST("/rules", middleware.RequirePermission(accessservice.PermissionMonitoringWrite), monitoringHandler.CreateRule)
 		monitoringg.PUT("/rules/:id", middleware.RequirePermission(accessservice.PermissionMonitoringWrite), monitoringHandler.UpdateRule)
 		monitoringg.DELETE("/rules/:id", middleware.RequirePermission(accessservice.PermissionMonitoringWrite), monitoringHandler.DeleteRule)

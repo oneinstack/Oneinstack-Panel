@@ -4,6 +4,7 @@ import "encoding/json"
 
 type Software struct {
 	ContainerInstanceCount    int                         `json:"containerInstanceCount,omitempty"`
+	TengineMigrationVersion   string                      `json:"tengineMigrationVersion,omitempty"`
 	ManagementNotice          string                      `json:"managementNotice,omitempty"`
 	Origin                    string                      `json:"origin,omitempty"`
 	Id                        int                         `json:"id"`

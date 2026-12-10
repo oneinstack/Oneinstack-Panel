@@ -198,6 +198,11 @@ func RuntimeDependencyBusyAppError(err error) (*core.AppError, bool) {
 	if !errors.As(err, &dependencyErr) {
 		return nil, false
 	}
+	if dependencyErr.Reason != "" {
+		appErr := core.NewErrorWithDetail(core.ErrConflict, "无法停止或卸载旧 PHP-FPM", dependencyErr.Reason)
+		appErr.StableCode = "RUNTIME_DEPENDENCY_BUSY"
+		return appErr, true
+	}
 	owner := strings.TrimSpace(dependencyErr.OwnerService)
 	if owner == "" {
 		owner = "Web Server"

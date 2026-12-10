@@ -17,12 +17,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"oneinstack/app"
 	"oneinstack/internal/models"
+	"oneinstack/internal/services/componentstate"
 )
 
 const (
@@ -35,7 +35,7 @@ const (
 var (
 	webServerVersionPattern = regexp.MustCompile(`(?i)(?:nginx|openresty|tengine)/([0-9][0-9A-Za-z.+_-]*)|Apache/([0-9][0-9A-Za-z.+_-]*)|v?([0-9]+\.[0-9]+(?:\.[0-9]+)*)`)
 	caddyVersionPattern     = regexp.MustCompile(`(?m)^\s*v?([0-9]+\.[0-9]+\.[0-9]+)(?:[-+][0-9A-Za-z.-]+)?(?:\s|$)`)
-	webServerConfigMu       sync.Mutex
+	webServerConfigMu       = &componentstate.WebServerConfigMu
 	systemdExecPathPattern  = regexp.MustCompile(`(?:^|[ {;])path=([^ ;}]+)`)
 	systemdAbsPathPattern   = regexp.MustCompile(`(/[^ ;}{]+)`)
 )

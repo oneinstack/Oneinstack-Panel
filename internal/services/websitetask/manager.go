@@ -757,6 +757,9 @@ func (m *Manager) runRestore(
 	}
 	var previous *models.Website
 	var previousSettings *website.WebsiteSettings
+	var previousConfig string
+	configurationOnly := strings.EqualFold(extracted.Manifest.Website.Type, "proxy") &&
+		strings.TrimSpace(extracted.Manifest.Website.RootDir) == ""
 	previous, err = m.sites.Get(task.WebsiteID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		previous = nil
@@ -784,6 +787,20 @@ func (m *Manager) runRestore(
 			Update("safety_backup_id", safety.ID).Error; err != nil {
 			return err
 		}
+		if configurationOnly {
+			path, err := m.sites.ConfigFile(previous)
+			if err != nil {
+				return err
+			}
+			config, err := readOptionalRegularFile(path, maxConfigBytes)
+			if err != nil {
+				return err
+			}
+			if len(config) == 0 {
+				return errors.New("当前站点没有有效配置，无法保留恢复前的配置")
+			}
+			previousConfig = string(config)
+		}
 	}
 	report(50, "正在恢复网站文件")
 	rollbackFiles, commitFiles, err := m.replaceWebsiteFiles(
@@ -798,6 +815,7 @@ func (m *Manager) runRestore(
 		return err
 	}
 	rollbackNeeded := true
+	configurationRestored := false
 	defer func() {
 		if rollbackNeeded {
 			// Restore live files before the normal renderer checks runtime access.
@@ -809,6 +827,14 @@ func (m *Manager) runRestore(
 			}
 			rollbackCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
+			if configurationOnly {
+				if configurationRestored && previous != nil {
+					resultErr = errors.Join(resultErr, m.sites.RestoreConfigurationSnapshot(rollbackCtx, previous, previousSettings, previousConfig))
+				} else if configurationRestored {
+					resultErr = errors.Join(resultErr, m.sites.DeleteWithOptions(rollbackCtx, task.WebsiteID, false))
+				}
+				return
+			}
 			if previous != nil {
 				resultErr = errors.Join(resultErr, m.sites.RestoreSnapshot(rollbackCtx, previous))
 				if previousSettings != nil {
@@ -824,17 +850,25 @@ func (m *Manager) runRestore(
 			}
 		}
 	}()
-	report(68, "正在重新生成并发布 Nginx 配置")
-	if err := m.sites.RestoreSnapshot(ctx, &extracted.Manifest.Website); err != nil {
-		return err
-	}
-	if extracted.Manifest.WebsiteSettings != nil {
-		if _, err := m.sites.UpdateSettings(
-			ctx,
-			extracted.Manifest.Website.ID,
-			*extracted.Manifest.WebsiteSettings,
-		); err != nil {
-			return fmt.Errorf("restore website settings: %w", err)
+	if configurationOnly {
+		report(68, "正在验证并发布备份中的站点配置")
+		if err := m.sites.RestoreConfigurationSnapshot(ctx, &extracted.Manifest.Website, extracted.Manifest.WebsiteSettings, extracted.Manifest.NginxConfig); err != nil {
+			return fmt.Errorf("restore archived website configuration: %w", err)
+		}
+		configurationRestored = true
+	} else {
+		report(68, "正在重新生成并发布 Nginx 配置")
+		if err := m.sites.RestoreSnapshot(ctx, &extracted.Manifest.Website); err != nil {
+			return err
+		}
+		if extracted.Manifest.WebsiteSettings != nil {
+			if _, err := m.sites.UpdateSettings(
+				ctx,
+				extracted.Manifest.Website.ID,
+				*extracted.Manifest.WebsiteSettings,
+			); err != nil {
+				return fmt.Errorf("restore website settings: %w", err)
+			}
 		}
 	}
 	if extracted.Manifest.Database != nil {
@@ -857,7 +891,11 @@ func (m *Manager) runRestore(
 		cleanupStaging = false
 		return fmt.Errorf("website restored, but old file cleanup failed: %w", err)
 	}
-	report(99, "网站文件、配置和数据库恢复完成")
+	if configurationOnly {
+		report(99, "站点配置快照已恢复")
+	} else {
+		report(99, "网站文件、配置和数据库恢复完成")
+	}
 	return nil
 }
 

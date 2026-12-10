@@ -347,7 +347,10 @@ func (service *Service) PreviewSettingsUpdate(id int64, settings WebsiteSettings
 	}
 	after := prepared.config
 	if site.Enabled && before != "" {
-		after = mergeWebsiteSettingsConfig(previous.config, prepared.config, before)
+		after, err = mergeStructuredWebsiteSettings(prepared.model.Engine, previous.config, prepared.config, before)
+		if err != nil {
+			return WebsiteRuntimePreview{}, err
+		}
 	}
 	if site.Enabled {
 		if err := service.validateRuntimeCandidate(site, path, after); err != nil {

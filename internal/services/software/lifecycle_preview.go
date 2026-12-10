@@ -49,7 +49,7 @@ func PreviewUninstallLifecycle(ctx context.Context, params *input.RemoveParams) 
 	if err := params.NormalizeIdentity(); err != nil {
 		return LifecyclePreview{}, err
 	}
-	if plan, err := legacyoneinstack.PlanUninstall(ctx, app.DB(), params.Name, params.Version, params.DataPolicy); err != nil {
+	if plan, err := PlanAdoptedUninstall(ctx, app.DB(), params.Name, params.Version, params.DataPolicy); err != nil {
 		return LifecyclePreview{}, err
 	} else if plan != nil {
 		if params.ExternalRevision != "" && params.ExternalRevision != plan.Revision {

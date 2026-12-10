@@ -1541,18 +1541,21 @@ func (sm *ScriptManager) updateSoftwareInstallInfoWithRuntimeParameters(
 			}).Error; err != nil {
 				return err
 			}
-			result := tx.Model(&models.Software{}).
-				Where("id = ?", stateRow.Id).
-				Updates(map[string]interface{}{
-					"installed":                    true,
-					"install_version":              version,
-					"installed_package_version":    packageVersion,
-					"http_port":                    strings.TrimSpace(port),
-					"runtime_params":               persistedRuntimeParameters(params, port, runtimeParameters),
-					"credential_params_ciphertext": credentialCiphertext,
-					"is_update":                    false,
-					"install_time":                 time.Now(),
-				})
+			updates := map[string]interface{}{
+				"installed":                    true,
+				"install_version":              version,
+				"installed_package_version":    packageVersion,
+				"http_port":                    strings.TrimSpace(port),
+				"runtime_params":               persistedRuntimeParameters(params, port, runtimeParameters),
+				"credential_params_ciphertext": credentialCiphertext,
+				"is_update":                    false,
+				"install_time":                 time.Now(),
+			}
+			if params.TengineMigration != nil && params.Key == "tengine" {
+				updates["origin"] = ""
+				updates["legacy_metadata"] = ""
+			}
+			result := tx.Model(&models.Software{}).Where("id = ?", stateRow.Id).Updates(updates)
 			if result.Error != nil {
 				return result.Error
 			}

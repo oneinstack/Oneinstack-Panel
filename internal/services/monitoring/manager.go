@@ -157,6 +157,7 @@ type Manager struct {
 	scheduler           *cron.Cron
 	now                 func() time.Time
 	mu                  sync.Mutex
+	ruleEditMu          sync.Mutex
 	healthMu            sync.Mutex
 	healthSnapshotMu    sync.RWMutex
 	healthSnapshot      []models.ComponentHealthState
@@ -488,6 +489,8 @@ func truncateText(value string, limit int) string {
 	return string(runes)
 }
 
+var ErrRuleNameExists = errors.New("monitoring rule name already exists")
+
 func (manager *Manager) CreateRule(input RuleInput) (*models.MonitorRule, error) {
 	if err := validateRule(input); err != nil {
 		return nil, err
@@ -497,6 +500,11 @@ func (manager *Manager) CreateRule(input RuleInput) (*models.MonitorRule, error)
 		Threshold: input.Threshold, RecoveryThreshold: input.RecoveryThreshold,
 		ConsecutiveSamples: input.ConsecutiveSamples, CooldownMinutes: input.CooldownMinutes,
 		Severity: input.Severity, Enabled: input.Enabled,
+	}
+	manager.ruleEditMu.Lock()
+	defer manager.ruleEditMu.Unlock()
+	if err := checkRuleName(manager.db, rule.Name, 0); err != nil {
+		return nil, err
 	}
 	if err := manager.db.Create(rule).Error; err != nil {
 		return nil, err
@@ -511,13 +519,21 @@ func (manager *Manager) UpdateRule(id uint, input RuleInput) (*models.MonitorRul
 	if err := validateRule(input); err != nil {
 		return nil, err
 	}
+	manager.ruleEditMu.Lock()
+	defer manager.ruleEditMu.Unlock()
 	var rule models.MonitorRule
 	if err := manager.db.First(&rule, id).Error; err != nil {
 		return nil, err
 	}
+	name := strings.TrimSpace(input.Name)
+	if !strings.EqualFold(strings.TrimSpace(rule.Name), name) {
+		if err := checkRuleName(manager.db, name, id); err != nil {
+			return nil, err
+		}
+	}
 	err := manager.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&rule).Updates(map[string]interface{}{
-			"name": strings.TrimSpace(input.Name), "metric": input.Metric,
+			"name": name, "metric": input.Metric,
 			"operator": input.Operator, "threshold": input.Threshold,
 			"recovery_threshold":  input.RecoveryThreshold,
 			"consecutive_samples": input.ConsecutiveSamples,
@@ -532,6 +548,18 @@ func (manager *Manager) UpdateRule(id uint, input RuleInput) (*models.MonitorRul
 		return nil, err
 	}
 	return manager.GetRule(id)
+}
+
+func checkRuleName(db *gorm.DB, name string, exceptID uint) error {
+	var count int64
+	if err := db.Model(&models.MonitorRule{}).
+		Where("LOWER(TRIM(name)) = LOWER(?) AND id <> ?", name, exceptID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return ErrRuleNameExists
+	}
+	return nil
 }
 
 func (manager *Manager) DeleteRule(id uint) error {

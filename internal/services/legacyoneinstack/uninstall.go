@@ -63,14 +63,22 @@ func ComponentMissing(c Component) bool {
 
 // PlanUninstall uses discovered ownership, never client-provided paths. It is
 // shared by preview, task submission and execution, with no host mutations.
-func PlanUninstall(ctx context.Context, db *gorm.DB, value, version, policy string) (*UninstallPlan, error) {
+func PlanUninstall(ctx context.Context, db *gorm.DB, value, version, policy string, checkPHPDependencies func(context.Context, *gorm.DB, Component) error) (*UninstallPlan, error) {
 	row, err := Installed(db, value)
 	if err != nil || row == nil {
 		return nil, err
 	}
 	if value == "php" && version != "" && row.InstallVersion != version {
-		// A parallel managed PHP slot has its own normal component lifecycle.
-		if err := ProtectMutationVersion(db, value, version); err == nil {
+		var exact models.Software
+		err := db.WithContext(ctx).Where("installed = ? AND `key` = ? AND origin = ? AND install_version = ?", true, value, Origin, version).
+			Order("install_time DESC, id DESC").First(&exact).Error
+		switch {
+		case err == nil:
+			row = &exact
+		case !errors.Is(err, gorm.ErrRecordNotFound):
+			return nil, err
+		case ProtectMutationVersion(db, value, version) == nil:
+			// A managed parallel slot has its own component lifecycle.
 			return nil, nil
 		}
 	}
@@ -126,8 +134,12 @@ func PlanUninstall(ctx context.Context, db *gorm.DB, value, version, policy stri
 		return nil, err
 	}
 	for _, other := range others {
-		if other.ServiceName != "" && other.ServiceName == c.Service {
-			return nil, uninstallBlocked("其他已安装组件共用此服务，不能单独卸载")
+		if other.ServiceName != "" && strings.TrimSuffix(other.ServiceName, ".service") == c.Service {
+			// Catalog sync can leave the generic service name on a parallel row.
+			// Only disregard it after verifying a distinct systemd unit and binary.
+			if c.Key != "php" || VerifiedParallelPHPService(ctx, other, values["Id"]) == "" {
+				return nil, uninstallBlocked("其他已安装组件共用此服务，不能单独卸载")
+			}
 		}
 		var params map[string]string
 		_ = json.Unmarshal([]byte(other.RuntimeParamsJSON), &params)
@@ -155,8 +167,13 @@ func PlanUninstall(ctx context.Context, db *gorm.DB, value, version, policy stri
 	for _, site := range sites {
 		if pathsOverlap(c.InstallDir, site.RootDir) || pathsOverlap(c.InstallDir, site.Dir) ||
 			(c.RuntimeGroup == "web-server" && (site.Engine == c.ID || (site.Enabled && values["ActiveState"] == "active"))) ||
-			(strings.HasPrefix(c.ID, "php") && site.Type == "php" && site.Enabled) {
+			(checkPHPDependencies == nil && c.Key == "php" && site.Type == "php" && site.Enabled) {
 			return nil, uninstallBlocked("仍有网站依赖该组件，请先迁移或删除相关网站，再重新预览卸载")
+		}
+	}
+	if c.Key == "php" && checkPHPDependencies != nil {
+		if err := checkPHPDependencies(ctx, db, c); err != nil {
+			return nil, uninstallBlocked(err.Error())
 		}
 	}
 	plan.Revision = digest([]byte(row.LegacyMetadata + "\n" + plan.UnitPath + "\n" + digest(data)))

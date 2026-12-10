@@ -157,7 +157,7 @@ func CreateRule(c *gin.Context) {
 	}
 	result, err := manager.CreateRule(input)
 	if err != nil {
-		writeBadRequest(c, err)
+		writeRuleError(c, err)
 		return
 	}
 	core.HandleSuccess(c, result)
@@ -183,10 +183,38 @@ func UpdateRule(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		writeBadRequest(c, err)
+		writeRuleError(c, err)
 		return
 	}
 	core.HandleSuccess(c, result)
+}
+
+func GetRule(c *gin.Context) {
+	manager, ok := managerOrUnavailable(c)
+	if !ok {
+		return
+	}
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
+	rule, err := manager.GetRule(id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		writeNotFound(c, "告警规则不存在")
+		return
+	}
+	if err == nil {
+		rule.SeverityName = i18n.LocalizeMonitorSeverity(c.GetString("locale"), rule.Severity)
+	}
+	writeResult(c, rule, err)
+}
+
+func writeRuleError(c *gin.Context, err error) {
+	if errors.Is(err, monitorservice.ErrRuleNameExists) {
+		core.HandleError(c, core.NewFieldError(core.ErrConflict, "同名告警规则已存在", "name"))
+		return
+	}
+	writeBadRequest(c, err)
 }
 
 func bindRuleInput(c *gin.Context) (monitorservice.RuleInput, error) {

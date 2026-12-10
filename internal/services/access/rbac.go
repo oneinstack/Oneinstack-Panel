@@ -16,6 +16,14 @@ import (
 
 const RoleSuperAdmin = "super_admin"
 
+type RoleInUseError struct {
+	Count     int64
+	Usernames []string
+}
+
+func (err *RoleInUseError) Error() string { return ErrRoleInUse.Error() }
+func (err *RoleInUseError) Unwrap() error { return ErrRoleInUse }
+
 const (
 	MenuFeatureTerminal = "terminal"
 	MenuFeatureBastion  = "bastion"
@@ -435,7 +443,7 @@ func (service *Service) UpdateRole(code string, input RoleInput) (*RoleDetail, e
 	return service.GetRole(code)
 }
 
-func (service *Service) DeleteRole(code string) error {
+func (service *Service) DeleteRole(code string, force bool) error {
 	if service.db == nil {
 		return errors.New("database is not initialized")
 	}
@@ -454,12 +462,35 @@ func (service *Service) DeleteRole(code string) error {
 		if role.Builtin || role.Code == RoleSuperAdmin {
 			return ErrRoleBuiltin
 		}
-		var assigned int64
-		if err := tx.Model(&models.UserRole{}).Where("role_id = ?", role.ID).Count(&assigned).Error; err != nil {
-			return err
-		}
-		if assigned > 0 {
-			return ErrRoleInUse
+		if force {
+			// Removing the last explicit role must not revive the legacy
+			// is_admin fallback for a user without a super-admin assignment.
+			if err := tx.Model(&models.User{}).
+				Where("id IN (?)", tx.Model(&models.UserRole{}).Select("user_id").Where("role_id = ?", role.ID)).
+				Where("NOT EXISTS (?)", tx.Table("user_roles AS assigned").
+					Select("1").Joins("JOIN roles ON roles.id = assigned.role_id").
+					Where("assigned.user_id = users.id AND roles.code = ?", RoleSuperAdmin)).
+				Update("is_admin", false).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("role_id = ?", role.ID).Delete(&models.UserRole{}).Error; err != nil {
+				return err
+			}
+		} else {
+			var assigned int64
+			if err := tx.Model(&models.UserRole{}).Where("role_id = ?", role.ID).Count(&assigned).Error; err != nil {
+				return err
+			}
+			if assigned > 0 {
+				conflict := &RoleInUseError{Count: assigned}
+				if err := tx.Model(&models.User{}).
+					Joins("JOIN user_roles ON user_roles.user_id = users.id").
+					Where("user_roles.role_id = ?", role.ID).Order("users.username").Limit(20).
+					Pluck("users.username", &conflict.Usernames).Error; err != nil {
+					return err
+				}
+				return conflict
+			}
 		}
 		if err := tx.Where("role_id = ?", role.ID).Delete(&models.RolePermission{}).Error; err != nil {
 			return err

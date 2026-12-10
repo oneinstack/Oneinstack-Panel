@@ -30,7 +30,10 @@ const (
 	BindingStatusActive   = "active"
 	BindingStatusError    = "error"
 	BindingStatusDisabled = "disabled"
+	RollbackFailedCode    = "CERTIFICATE_ROLLBACK_FAILED"
 )
+
+var ErrCertificateRollbackFailed = errors.New("certificate configuration rollback failed")
 
 const (
 	certificateBindStageLookup      = "lookup"
@@ -676,10 +679,7 @@ func (catalog *Catalog) bind(ctx context.Context, id string, websiteID int64, fo
 		return tx.Create(legacy).Error
 	})
 	if persistErr != nil {
-		rollbackErr := rollback(context.Background())
-		if rollbackErr != nil {
-			persistErr = errors.Join(persistErr, fmt.Errorf("certificate deployment rollback failed: %w", rollbackErr))
-		}
+		persistErr = rollbackAfterPersistenceFailure(persistErr, rollback)
 		return nil, wrapCertificateBindStage(certificateBindStagePersistence, persistErr)
 	}
 	return &BindingResult{Certificate: *record, Binding: *binding}, nil
@@ -717,10 +717,16 @@ func (catalog *Catalog) Unbind(ctx context.Context, id string, websiteID int64) 
 		}
 		return tx.Model(&models.Certificate{}).Where("website_id = ? AND managed_id = ?", websiteID, id).Updates(map[string]any{"status": models.CertificateStatusDisabled, "auto_renew": false, "force_https": false}).Error
 	}); err != nil {
-		_ = rollback(context.Background())
-		return err
+		return rollbackAfterPersistenceFailure(err, rollback)
 	}
 	return nil
+}
+
+func rollbackAfterPersistenceFailure(persistErr error, rollback DeploymentRollback) error {
+	if err := rollback(context.Background()); err != nil {
+		return errors.Join(persistErr, fmt.Errorf("%w: %w", ErrCertificateRollbackFailed, err))
+	}
+	return persistErr
 }
 
 func (catalog *Catalog) ListDNSAccounts() ([]models.DNSAccount, error) {

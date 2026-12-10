@@ -65,6 +65,9 @@ func getTaskManager() (*softwaretask.Manager, error) {
 				if request.Operation == "nginx_migrate" {
 					return softwareService.ApplyNginxMigration(ctx, request.Revision, request.Version, request.ResolvedPackage, logPath, reporter)
 				}
+				if request.Operation == "tengine_migrate" {
+					return softwareService.ApplyTengineMigration(ctx, request.Revision, request.Version, request.ResolvedPackage, logPath, reporter)
+				}
 				if request.Operation == "redis_migrate" {
 					plan := softwareService.RedisMigrationPlan{Revision: request.Revision, Version: request.Version, Package: request.ResolvedPackage}
 					if err := os.WriteFile(logPath, []byte("Redis migration: verifying adopted instance and retained data paths\n"), 0600); err != nil {
@@ -311,7 +314,7 @@ func getTaskManager() (*softwaretask.Manager, error) {
 				return softwaretask.RecoveryInspection{Status: status, Message: message}
 			}
 			recoveryOperation := task.Operation
-			if recoveryOperation == "nginx_migrate" {
+			if recoveryOperation == "nginx_migrate" || recoveryOperation == "tengine_migrate" {
 				recoveryOperation = "upgrade"
 			}
 			status, message := softwareService.InspectTaskRecovery(

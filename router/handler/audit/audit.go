@@ -30,7 +30,7 @@ func ListEvents(c *gin.Context) {
 	}
 	result, err := manager.List(filter)
 	if err != nil {
-		writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, "查询审计日志失败，请稍后重试")
+		writeStorageError(c, err, "查询审计日志失败，请稍后重试")
 		return
 	}
 	core.HandleSuccess(c, result)
@@ -52,7 +52,7 @@ func GetEvent(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, "查询审计日志失败，请稍后重试")
+		writeStorageError(c, err, "查询审计日志失败，请稍后重试")
 		return
 	}
 	core.HandleSuccess(c, event)
@@ -65,12 +65,12 @@ func GetStats(c *gin.Context) {
 	}
 	stats, err := manager.Stats()
 	if err != nil {
-		writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, "查询审计统计失败，请稍后重试")
+		writeStorageError(c, err, "查询审计统计失败，请稍后重试")
 		return
 	}
 	checkpoint, err := manager.LatestCheckpoint()
 	if err != nil {
-		writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, "读取审计清理检查点失败，请稍后重试")
+		writeStorageError(c, err, "读取审计清理检查点失败，请稍后重试")
 		return
 	}
 	core.HandleSuccess(c, gin.H{
@@ -89,10 +89,23 @@ func VerifyChain(c *gin.Context) {
 	}
 	result, err := manager.Verify()
 	if err != nil {
-		writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, "审计链校验失败，请检查审计服务状态")
+		writeStorageError(c, err, "审计链校验失败，请检查审计服务状态")
 		return
 	}
 	core.HandleSuccess(c, result)
+}
+
+func GetCheckpoint(c *gin.Context) {
+	manager, ok := managerOrUnavailable(c)
+	if !ok {
+		return
+	}
+	checkpoint, err := manager.LatestCheckpoint()
+	if err != nil {
+		writeStorageError(c, err, "读取审计清理检查点失败，请稍后重试")
+		return
+	}
+	core.HandleSuccess(c, checkpoint)
 }
 
 func ExportEvents(c *gin.Context) {
@@ -116,7 +129,7 @@ func ExportEvents(c *gin.Context) {
 	}
 	result, err := manager.Export(filter, app.ONE_CONFIG.System.AuditExportMaxRows, before)
 	if err != nil {
-		writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, "导出审计日志失败，请稍后重试")
+		writeStorageError(c, err, "导出审计日志失败，请稍后重试")
 		return
 	}
 
@@ -244,4 +257,14 @@ func csvSafe(value string) string {
 
 func writeError(c *gin.Context, status int, code core.ErrorCode, message string) {
 	core.HandleErrorWithStatus(c, status, core.NewError(code, message))
+}
+
+func writeStorageError(c *gin.Context, cause error, message string) {
+	if app.IsDatabaseCorrupt(cause) {
+		err := core.NewError(core.ErrServiceUnavailable, app.ErrDatabaseCorrupt.Error())
+		err.StableCode = "PANEL_DATABASE_CORRUPT"
+		core.HandleError(c, err)
+		return
+	}
+	writeError(c, http.StatusInternalServerError, core.ErrOperationFailed, message)
 }

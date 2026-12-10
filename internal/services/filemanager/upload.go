@@ -55,10 +55,17 @@ func (m *Manager) UploadChunk(request UploadRequest, source io.Reader, length, m
 	uploadMu.Lock()
 	defer uploadMu.Unlock()
 	var result UploadResult
-	if request.UserID <= 0 || request.Size < 0 || request.Size > maxBytes || request.Offset < 0 || length < 0 || length > UploadChunkBytes || request.Offset > request.Size || length > request.Size-request.Offset {
+	if request.UserID <= 0 || request.Size < 0 || request.Size > maxBytes || request.Offset < 0 || length < 0 || length > UploadChunkBytes {
 		return result, fmt.Errorf("%w: invalid uploadId/size/offset; chunk limit is 8 MB", ErrInvalidPath)
 	}
-	if request.ID != "" {
+	if request.ID == "" {
+		if request.Offset != 0 {
+			return result, &UploadOffsetError{Expected: 0}
+		}
+		if length > request.Size {
+			return result, fmt.Errorf("%w: chunk exceeds the declared upload size", ErrInvalidPath)
+		}
+	} else {
 		if parsed, err := uuid.Parse(request.ID); err != nil || parsed.String() != request.ID {
 			return result, ErrInvalidName
 		}
@@ -75,9 +82,6 @@ func (m *Manager) UploadChunk(request UploadRequest, source io.Reader, length, m
 	defer func() { _ = unix.Unlinkat(int(parent.Fd()), uploadDirectory, unix.AT_REMOVEDIR) }()
 	defer staging.Close()
 	if request.ID == "" {
-		if request.Offset != 0 {
-			return result, &UploadOffsetError{Expected: 0}
-		}
 		listing, err := staging.Open(".")
 		if err != nil {
 			return result, err
@@ -151,10 +155,13 @@ func (m *Manager) UploadChunk(request UploadRequest, source io.Reader, length, m
 		return result, ErrNotRegular
 	}
 	result.Offset = info.Size()
+	if length != 0 && request.Offset != result.Offset {
+		return result, &UploadOffsetError{Expected: result.Offset}
+	}
+	if result.Offset > request.Size || length > request.Size-result.Offset {
+		return result, fmt.Errorf("%w: chunk exceeds the remaining upload size", ErrInvalidPath)
+	}
 	if result.Offset == request.Size {
-		if length != 0 && request.Offset != info.Size() {
-			return result, &UploadOffsetError{Expected: info.Size()}
-		}
 		if err := publishUpload(staging, parent, part, request.ID+".part", path.Base(target), metadata.Overwrite); err != nil {
 			return result, err
 		}
@@ -166,9 +173,6 @@ func (m *Manager) UploadChunk(request UploadRequest, source io.Reader, length, m
 	// another position must fail explicitly rather than silently discard bytes.
 	if length == 0 {
 		return result, nil
-	}
-	if request.Offset != info.Size() {
-		return result, &UploadOffsetError{Expected: info.Size()}
 	}
 	reservation, _, err := m.ReserveCapacity(length, policy)
 	if err != nil {

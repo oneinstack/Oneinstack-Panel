@@ -476,6 +476,18 @@ func Preview(c *gin.Context) {
 			return
 		}
 	}
+	if operation == "software.tengine_migrate" {
+		plan, err := softwareService.PreviewTengineMigration(c.Request.Context())
+		if err != nil {
+			writeExecutionError(c, err)
+			return
+		}
+		payload, err = json.Marshal(plan)
+		if err != nil {
+			writeExecutionError(c, err)
+			return
+		}
+	}
 	if operation == "software.redis_migrate" {
 		plan, err := softwareService.PreviewRedisMigration(c.Request.Context())
 		if err != nil {
@@ -1205,6 +1217,10 @@ func normalizeSoftwareLifecyclePreviewPayload(ctx context.Context, operation str
 		if err != nil {
 			return nil, err
 		}
+		if preview.LegacyRevision != "" {
+			// An adopted service has no package pin to carry its reviewed version.
+			request.Version = preview.SoftwareVersion
+		}
 		request.ResolvedPackage = preview.PackagePin
 		encoded, err := json.Marshal(request)
 		if err != nil {
@@ -1827,6 +1843,12 @@ func validatePreviewTarget(ctx context.Context, operation, resourceVersion strin
 	}
 	if operation == "software.nginx_migrate" {
 		if err := softwareService.ValidateNginxMigrationRevision(ctx, resourceVersion); err != nil {
+			return previewservice.ErrRequestChanged
+		}
+		return nil
+	}
+	if operation == "software.tengine_migrate" {
+		if err := softwareService.ValidateTengineMigrationRevision(ctx, resourceVersion); err != nil {
 			return previewservice.ErrRequestChanged
 		}
 		return nil
@@ -2552,6 +2574,28 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		document.Files = []previewservice.FileChange{{Path: plan.Config, Action: "preserve", ChangeSummary: "候选程序先校验原配置，保留站点与证书"}, {Path: plan.InstallDir, Action: "update", ChangeSummary: "保留受支持模块，备份原程序后切换"}}
 		document.Impact = previewservice.Impact{WriteFiles: true, ModifyDatabase: true, RestartService: true}
 		document.Rollback = previewservice.Rollback{Supported: true, Summary: "切换前校验，失败恢复原程序和服务；保留迁移恢复点"}
+		return document, plan.Revision, nil
+	case "software.tengine_migrate":
+		var plan softwareService.TengineMigrationPlan
+		if err := json.Unmarshal(payload, &plan); err != nil {
+			return document, "", err
+		}
+		if err := softwareService.ValidateTengineMigrationPackage(plan.Version, plan.Package); err != nil {
+			return document, "", err
+		}
+		document.Review = previewservice.Review{Required: true, RiskLevel: "high", Reason: "将脚本接管的 Tengine " + plan.PreviousVersion + " 原地迁移，切换时服务会短暂中断"}
+		document.Target = &previewservice.Target{Component: "tengine", DisplayName: "Tengine", SoftwareVersion: plan.Version, ComponentPackageVersion: plan.Package.ResolvedVersion, PackageSHA256: plan.Package.PackageSHA256, Action: "migrate"}
+		document.Files = []previewservice.FileChange{
+			{Path: plan.Config, Action: "preserve", ChangeSummary: "沿用原配置、站点和证书，切换前校验候选程序"},
+			{Path: plan.InstallDir, Action: "update", ChangeSummary: "保留原安装目录及内容，切换至受管服务"},
+		}
+		document.Impact = previewservice.Impact{WriteFiles: true, ModifyDatabase: true, RestartService: true}
+		document.Prechecks = []previewservice.Precheck{
+			{Code: "tengine_source", Name: "原 Tengine 进程、配置和证书", Status: "passed", Message: "已核对服务身份和本机 HTTP 响应，并固定当前配置及证书摘要"},
+			{Code: "tengine_package", Name: "主机匹配组件包", Status: "passed", Message: "已固定 Tengine 3.2.0 组件包和校验摘要"},
+			{Code: "tengine_candidate", Name: "候选程序配置检查", Status: "deferred", Message: "任务会先编译候选程序并校验原配置，通过后才切换服务"},
+		}
+		document.Rollback = previewservice.Rollback{Supported: true, Summary: "启动或验证失败时恢复原目录、程序与服务"}
 		return document, plan.Revision, nil
 	case "software.redis_migrate":
 		var plan softwareService.RedisMigrationPlan
@@ -3333,6 +3377,20 @@ func executeOperation(ctx context.Context, operation string, payload json.RawMes
 			return nil, err
 		}
 		return softwareTaskResult(task), nil
+	case "software.tengine_migrate":
+		var plan softwareService.TengineMigrationPlan
+		if err := json.Unmarshal(payload, &plan); err != nil {
+			return nil, err
+		}
+		manager, err := software.DefaultTaskManager()
+		if err != nil {
+			return nil, err
+		}
+		task, err := manager.SubmitTengineMigration(plan.Revision, plan.Version, plan.Package, userID)
+		if err != nil {
+			return nil, err
+		}
+		return softwareTaskResult(task), nil
 	case "software.redis_migrate":
 		var plan softwareService.RedisMigrationPlan
 		if err := json.Unmarshal(payload, &plan); err != nil {
@@ -3393,7 +3451,12 @@ func executeOperation(ctx context.Context, operation string, payload json.RawMes
 		if err != nil {
 			return nil, err
 		}
-		task, err := manager.SubmitServiceActionWithResolvedPackage(value.Component, value.Action, value.Switch, value.Confirmation, value.ResolvedPackage, userID)
+		var task *models.SoftwareTask
+		if value.ResolvedPackage == nil {
+			task, err = manager.SubmitServiceActionWithConfirmation(value.Component, value.Action, value.Switch, value.Confirmation, userID, value.Version)
+		} else {
+			task, err = manager.SubmitServiceActionWithResolvedPackage(value.Component, value.Action, value.Switch, value.Confirmation, value.ResolvedPackage, userID)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -3761,6 +3824,12 @@ func writeExecutionError(c *gin.Context, err error) {
 		appErr := core.NewError(core.ErrConflict, strings.TrimPrefix(err.Error(), "NGINX_MIGRATION_UNSUPPORTED: "))
 		appErr.StableCode = "NGINX_MIGRATION_UNSUPPORTED"
 		core.HandleErrorWithStatus(c, http.StatusConflict, appErr)
+		return
+	}
+	if strings.HasPrefix(err.Error(), "TENGINE_MIGRATION_UNSUPPORTED: ") {
+		appErr := core.NewError(core.ErrConflict, strings.TrimPrefix(err.Error(), "TENGINE_MIGRATION_UNSUPPORTED: "))
+		appErr.StableCode = "TENGINE_MIGRATION_UNSUPPORTED"
+		core.HandleError(c, appErr)
 		return
 	}
 	if strings.HasPrefix(err.Error(), "REDIS_MIGRATION_UNSUPPORTED: ") {

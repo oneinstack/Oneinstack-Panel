@@ -297,6 +297,13 @@ func cronAddErrorMessage(taskType string) string {
 }
 
 func handleCronWriteError(c *gin.Context, err error, message string) {
+	var fieldErr *cron.JobFieldError
+	if errors.As(err, &fieldErr) {
+		appErr := core.NewErrorWithDetail(core.ErrBadRequest, fieldErr.Reason, fieldErr.Reason)
+		appErr.Field = fieldErr.Field
+		core.HandleError(c, appErr)
+		return
+	}
 	var scheduleErr *cron.ScheduleValidationError
 	if errors.As(err, &scheduleErr) {
 		appErr := core.NewErrorWithDetail(core.ErrBadRequest, "计划任务时间表达式无效", "schedule："+scheduleErr.Reason+"；支持五段，或在五段前加秒：分(0–59)、时(0–23)、日(1–31)、月(1–12)、星期(0–6)")

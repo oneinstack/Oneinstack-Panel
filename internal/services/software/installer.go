@@ -188,6 +188,18 @@ func (installer *Installer) InstallTask(
 		scriptInfo.Params["ONEINSTACK_NGINX_MIGRATION"] = "true"
 	}
 
+	if source := params.TengineMigration; source != nil {
+		scriptInfo.Params["ONEINSTACK_TENGINE_MIGRATION_SERVICE"] = source.Service
+		scriptInfo.Params["ONEINSTACK_TENGINE_MIGRATION_UNIT_PATH"] = source.UnitPath
+		scriptInfo.Params["ONEINSTACK_TENGINE_MIGRATION_PID"] = source.PID
+		scriptInfo.Params["ONEINSTACK_TENGINE_MIGRATION_BINARY"] = source.Binary
+		scriptInfo.Params["ONEINSTACK_TENGINE_MIGRATION_CONFIG"] = source.Config
+		scriptInfo.Params["ONEINSTACK_TENGINE_MIGRATION_CONFIG_SHA256"] = source.ConfigSHA256
+		scriptInfo.Params["ONEINSTACK_TENGINE_MIGRATION_FILE_CHECKS"] = source.FileChecks
+		scriptInfo.Params["ONEINSTACK_TENGINE_MIGRATION_HTTP_STATUS"] = strconv.Itoa(source.HTTPStatus)
+		scriptInfo.Params["ONEINSTACK_TENGINE_MIGRATION_ENABLED"] = strconv.FormatBool(source.Enabled)
+	}
+
 	if err := preparePhpMyAdminWebRoute(ctx, scriptInfo); err != nil {
 		return "", err
 	}
@@ -371,6 +383,10 @@ func compactInstallParameterName(value string) string {
 
 // Uninstall 卸载软件
 func (installer *Installer) Uninstall(params *input.RemoveParams, async bool) (string, error) {
+	if params != nil && params.Name == "php" && !async {
+		componentstate.WebServerConfigMu.Lock()
+		defer componentstate.WebServerConfigMu.Unlock()
+	}
 	scriptInfo, installParams, err := installer.getUninstallScript(context.Background(), params)
 	if err != nil {
 		return "", err
@@ -394,6 +410,10 @@ func (installer *Installer) UninstallTask(
 	logPath string,
 	observer script.ExecutionObserver,
 ) (string, error) {
+	if params != nil && params.Name == "php" {
+		componentstate.WebServerConfigMu.Lock()
+		defer componentstate.WebServerConfigMu.Unlock()
+	}
 	scriptInfo, installParams, err := installer.getUninstallScript(ctx, params)
 	if err != nil {
 		return "", err

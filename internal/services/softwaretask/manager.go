@@ -71,9 +71,13 @@ var (
 
 type RuntimeDependencyBusyError struct {
 	OwnerService string
+	Reason       string
 }
 
 func (e *RuntimeDependencyBusyError) Error() string {
+	if e.Reason != "" {
+		return e.Reason
+	}
 	return fmt.Sprintf(
 		"RUNTIME_DEPENDENCY_BUSY: PHP-FPM is required by active Web server %s; stopping it would make PHP sites return 502",
 		strings.TrimSpace(e.OwnerService),
@@ -220,6 +224,13 @@ func (m *Manager) SubmitNginxMigration(revision, version string, pin *scriptregi
 		return nil, err
 	}
 	return m.submit(InstallRequest{Operation: "nginx_migrate", Key: "webserver", Version: version, Revision: revision, ResolvedPackage: pin, InstallMode: "center"}, requestedBy)
+}
+
+func (m *Manager) SubmitTengineMigration(revision, version string, pin *scriptregistry.PackagePin, requestedBy int64) (*models.SoftwareTask, error) {
+	if err := softwareService.ValidateTengineMigrationPackage(version, pin); err != nil {
+		return nil, err
+	}
+	return m.submit(InstallRequest{Operation: "tengine_migrate", Key: "tengine", Version: version, Revision: revision, ResolvedPackage: pin, InstallMode: "center"}, requestedBy)
 }
 
 func (m *Manager) SubmitRedisMigration(revision, version string, pin *scriptregistry.PackagePin, requestedBy int64) (*models.SoftwareTask, error) {
@@ -483,6 +494,7 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 	if request.Operation == "" {
 		request.Operation = "install"
 	}
+	migration := request.Operation == "redis_migrate" || request.Operation == "nginx_migrate" || request.Operation == "tengine_migrate"
 	request.Version = strings.TrimSpace(request.Version)
 	request.Port = strings.TrimSpace(request.Port)
 	request.Username = strings.TrimSpace(request.Username)
@@ -533,7 +545,7 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 			return nil, err
 		}
 	}
-	if request.Operation != "install" && request.Operation != "uninstall" && request.Operation != "adopt" && request.Operation != "redis_migrate" && request.Operation != "nginx_migrate" &&
+	if request.Operation != "install" && request.Operation != "uninstall" && request.Operation != "adopt" && !migration &&
 		!isRuntimeOperation(request.Operation) {
 		return nil, fmt.Errorf("unsupported software task operation: %s", request.Operation)
 	}
@@ -552,7 +564,7 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 				return nil, errors.New("restore source ID is invalid")
 			}
 		}
-	} else if (request.Revision != "" && request.Operation != "redis_migrate" && request.Operation != "nginx_migrate") ||
+	} else if (request.Revision != "" && !migration) ||
 		len(request.PreviousConfiguration) != 0 ||
 		len(request.Configuration) != 0 ||
 		request.RestoreFromID != "" {
@@ -572,15 +584,23 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 	if request.Operation == "nginx_migrate" && (request.Key != "webserver" || len(request.Revision) != 64 || request.ResolvedPackage == nil || request.ResolvedPackage.Component != "nginx") {
 		return nil, errors.New("Nginx migration requires an inspected source and a pinned Nginx package")
 	}
+	if request.Operation == "tengine_migrate" {
+		if request.Key != "tengine" || len(request.Revision) != 64 {
+			return nil, errors.New("Tengine migration requires a confirmed source revision")
+		}
+		if err := softwareService.ValidateTengineMigrationPackage(request.Version, request.ResolvedPackage); err != nil {
+			return nil, err
+		}
+	}
 	if request.Operation == "redis_migrate" && (request.Key != "redis" || len(request.Revision) != 64 || request.ResolvedPackage == nil) {
 		return nil, errors.New("Redis migration requires a confirmed revision and a pinned package")
 	}
-	if request.Operation != "adopt" && request.Operation != "redis_migrate" && request.Operation != "nginx_migrate" && !isServiceOperation(request.Operation) {
+	if request.Operation != "adopt" && !migration && !isServiceOperation(request.Operation) {
 		var protectionErr error
 		if request.Operation == "install" {
 			protectionErr = legacyoneinstack.ProtectInstallation(m.db, request.Key, request.Version, request.Parameters)
 		} else if request.Operation == "uninstall" {
-			plan, err := legacyoneinstack.PlanUninstall(context.Background(), m.db, request.Key, request.Version, uninstallDataPolicy(request.Parameters))
+			plan, err := softwareService.PlanAdoptedUninstall(context.Background(), m.db, request.Key, request.Version, uninstallDataPolicy(request.Parameters))
 			protectionErr = err
 			if plan != nil && (request.Parameters["external-revision"] == "" || request.Parameters["external-revision"] != plan.Revision) {
 				protectionErr = errors.New("CONFIG_REVISION_CONFLICT: 接管组件卸载需要重新预览并确认")
@@ -676,6 +696,9 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 	if installedErr != nil && !errors.Is(installedErr, gorm.ErrRecordNotFound) {
 		return nil, fmt.Errorf("check installed software: %w", installedErr)
 	}
+	if request.Operation == "tengine_migrate" && (installedErr != nil || installed.Origin != legacyoneinstack.Origin || installed.InstallVersion != softwareService.TengineMigrationSourceVersion) {
+		return nil, errors.New("Tengine is no longer an adopted 3.1.0 installation")
+	}
 	if request.Operation == "uninstall" || request.Operation == "redis_migrate" || isRuntimeOperation(request.Operation) {
 		if errors.Is(installedErr, gorm.ErrRecordNotFound) {
 			return nil, fmt.Errorf("software %s is not installed", component)
@@ -718,7 +741,7 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 					request.Version,
 				)
 			}
-			if request.Operation != "nginx_migrate" {
+			if !migration {
 				operation = "upgrade"
 			}
 		}
@@ -1995,6 +2018,8 @@ func operationLabel(operation string) string {
 		return "接管"
 	case "nginx_migrate":
 		return "迁移并升级 Nginx"
+	case "tengine_migrate":
+		return "迁移并升级 Tengine"
 	case "redis_migrate":
 		return "迁移 Redis"
 	case "upgrade":
@@ -2022,6 +2047,8 @@ func operationSuccessMessage(operation string) string {
 		return "OneinStack 环境同步完成，程序、配置和数据保持原位"
 	case "nginx_migrate":
 		return "Nginx 已迁移并升级，原配置和证书保留"
+	case "tengine_migrate":
+		return "Tengine 已迁移并升级，原站点、配置和证书保留"
 	case "redis_migrate":
 		return "Redis 已转为受管组件，配置和数据保留在原目录"
 	case "uninstall":
@@ -2261,6 +2288,12 @@ func safeMessageForErrorCode(code string) string {
 		return "配置已发生变化，请刷新当前配置后重试"
 	case "CONFIG_APPLY_FAILED":
 		return "PHP-FPM 配置校验或发布失败，已恢复原配置"
+	case "TENGINE_CONFIG_INCOMPATIBLE":
+		return "Tengine 候选程序无法加载原配置，请查看任务日志核对配置和模块"
+	case "TENGINE_MIGRATION_VERIFY_FAILED":
+		return "Tengine 服务切换后未验证通过，请查看任务回滚结果"
+	case "TENGINE_MIGRATION_UNSUPPORTED":
+		return "当前 Tengine 实例或主机布局不满足安全迁移条件，请查看任务日志"
 	case "SERVICE_START_FAILED":
 		return "组件服务启动或就绪校验失败"
 	case "SERVICE_STOP_FAILED":

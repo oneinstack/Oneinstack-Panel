@@ -135,10 +135,12 @@ type UserListItem struct {
 }
 
 type UserListResult struct {
-	Items    []UserListItem `json:"items"`
-	Total    int64          `json:"total"`
-	Page     int            `json:"page"`
-	PageSize int            `json:"pageSize"`
+	Items                []UserListItem `json:"items"`
+	Total                int64          `json:"total"`
+	GrantedUsers         int64          `json:"grantedUsers"`
+	PendingPasswordUsers int64          `json:"pendingPasswordUsers"`
+	Page                 int            `json:"page"`
+	PageSize             int            `json:"pageSize"`
 }
 
 type Service struct {
@@ -762,10 +764,25 @@ func (service *Service) ListUsers(page, pageSize int, keyword string) (*UserList
 	if value := strings.TrimSpace(keyword); value != "" {
 		query = query.Where("username LIKE ?", "%"+value+"%")
 	}
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
+	result := &UserListResult{Page: page, PageSize: pageSize}
+	var counts struct {
+		Total                int64
+		GrantedUsers         int64
+		PendingPasswordUsers int64
+	}
+	if err := query.Session(&gorm.Session{}).Select(`
+		COUNT(*) AS total,
+		COUNT(CASE WHEN is_admin OR EXISTS (
+			SELECT 1 FROM user_roles JOIN roles ON roles.id = user_roles.role_id
+			WHERE user_roles.user_id = users.id
+		) THEN 1 END) AS granted_users,
+		COUNT(CASE WHEN must_change_password THEN 1 END) AS pending_password_users
+	`).Scan(&counts).Error; err != nil {
 		return nil, err
 	}
+	result.Total = counts.Total
+	result.GrantedUsers = counts.GrantedUsers
+	result.PendingPasswordUsers = counts.PendingPasswordUsers
 	var users []models.User
 	if err := query.Select("id", "username", "is_admin", "must_change_password", "password_change_reason", "create_time").Order("id ASC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&users).Error; err != nil {
 		return nil, err
@@ -792,7 +809,8 @@ func (service *Service) ListUsers(page, pageSize int, keyword string) (*UserList
 			Roles:                access.Roles,
 		})
 	}
-	return &UserListResult{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
+	result.Items = items
+	return result, nil
 }
 
 func passwordChangeReason(user models.User) *string {
@@ -803,24 +821,24 @@ func passwordChangeReason(user models.User) *string {
 	return &reason
 }
 
-func (service *Service) CreateUser(username, password string, isAdmin bool, roleCodes []string, mustChangePassword ...bool) (*models.User, error) {
+func (service *Service) CreateUser(username, password string, isAdmin bool, roleCodes []string, mustChangePassword ...bool) (*models.User, []RoleSummary, error) {
 	if service.db == nil {
-		return nil, errors.New("database is not initialized")
+		return nil, nil, errors.New("database is not initialized")
 	}
 	username = strings.TrimSpace(username)
 	if username == "" {
-		return nil, errors.New("username is required")
+		return nil, nil, errors.New("username is required")
 	}
 	if err := utils.ValidatePassword(password); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	hashed, err := crypto.HashPassword(password)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	roleCodes, err = normalizeRoleCodes(roleCodes, isAdmin)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	user := &models.User{
 		Username:           username,
@@ -836,16 +854,21 @@ func (service *Service) CreateUser(username, password string, isAdmin bool, role
 		user.MustChangePassword = false
 		user.FirstJoin = true
 	}
+	var roles []RoleSummary
 	err = service.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(user).Error; err != nil {
 			return err
 		}
-		return assignRoles(tx, user.ID, 0, roleCodes)
+		if err := assignRoles(tx, user.ID, 0, roleCodes); err != nil {
+			return err
+		}
+		roles, err = userRoleSummaries(tx, *user)
+		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return user, nil
+	return user, roles, nil
 }
 
 func (service *Service) DeleteUser(userID, currentUserID int64, confirmed bool) error {
@@ -914,6 +937,16 @@ func (service *Service) DeleteUser(userID, currentUserID int64, confirmed bool) 
 }
 
 func (service *Service) AssignRoles(userID, currentUserID int64, roleCodes []string) error {
+	return service.assignUserRoles(userID, currentUserID, roleCodes, nil)
+}
+
+func (service *Service) AssignRolesWithResult(userID, currentUserID int64, roleCodes []string) ([]RoleSummary, error) {
+	var roles []RoleSummary
+	err := service.assignUserRoles(userID, currentUserID, roleCodes, &roles)
+	return roles, err
+}
+
+func (service *Service) assignUserRoles(userID, currentUserID int64, roleCodes []string, roles *[]RoleSummary) error {
 	if service.db == nil {
 		return errors.New("database is not initialized")
 	}
@@ -925,8 +958,25 @@ func (service *Service) AssignRoles(userID, currentUserID int64, roleCodes []str
 			}
 			return err
 		}
-		return assignRoles(tx, userID, currentUserID, roleCodes)
+		if err := assignRoles(tx, userID, currentUserID, roleCodes); err != nil || roles == nil {
+			return err
+		}
+		result, err := userRoleSummaries(tx, user)
+		*roles = result
+		return err
 	})
+}
+
+func userRoleSummaries(tx *gorm.DB, user models.User) ([]RoleSummary, error) {
+	rows, err := NewService(tx).userRoleRows([]int64{user.ID})
+	if err != nil {
+		return nil, err
+	}
+	roles := buildUserPermissions(models.User{ID: user.ID}, rows[user.ID]).Roles
+	if roles == nil {
+		roles = []RoleSummary{}
+	}
+	return roles, nil
 }
 
 func assignRoles(tx *gorm.DB, userID, currentUserID int64, roleCodes []string) error {

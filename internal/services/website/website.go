@@ -839,22 +839,31 @@ func Add(param *models.Website) error {
 }
 
 func (service *Service) Add(ctx context.Context, param *models.Website) error {
-	return service.add(ctx, param, false)
+	return service.add(ctx, param, false, nil)
 }
 
 // AddPrepared executes a server-normalized website create payload from an
 // operation preview. Absolute roots are accepted only after the same managed
 // root and no-symlink checks as normal creation.
 func (service *Service) AddPrepared(ctx context.Context, param *models.Website) error {
-	return service.add(ctx, param, true)
+	return service.add(ctx, param, true, nil)
 }
 
-func (service *Service) add(ctx context.Context, param *models.Website, allowManagedAbsolute bool) error {
+func (service *Service) add(ctx context.Context, param *models.Website, allowManagedAbsolute bool, restore *websiteConfigurationSnapshot) error {
 	if err := service.validate(); err != nil {
 		return err
 	}
 	if param == nil {
 		return errors.New("website parameters are required")
+	}
+	if restore != nil {
+		engine, err := normalizeWebsiteEngine(service.Publisher.Engine)
+		if err != nil {
+			return err
+		}
+		if err := restore.checkEngine(param, engine); err != nil {
+			return err
+		}
 	}
 	param.Enabled = true
 	param.Origin, param.LegacyMetadata, param.PreservedConfig = "", "", ""
@@ -913,6 +922,14 @@ func (service *Service) add(ctx context.Context, param *models.Website, allowMan
 	// keeping it inside the transaction would hold SQLite's write lock and
 	// make a subsequent preview fail with "database is locked".
 	content := prepared.config
+	if restore != nil {
+		content = restore.content
+		// Restoring a deleted site must not overwrite a config file placed
+		// at the same name since the original site was removed.
+		publisherCopy := *publisher
+		publisherCopy.requireMissingConfig = true
+		publisher = &publisherCopy
+	}
 	publication, publishErr := publisher.publishWithLayoutRepair(ctx, map[string]*string{
 		prepared.configName: &content,
 	})
@@ -940,6 +957,13 @@ func (service *Service) add(ctx context.Context, param *models.Website, allowMan
 		if err := tx.Create(&prepared.model).Error; err != nil {
 			return err
 		}
+		if restore != nil && restore.settings != nil {
+			record, err := restore.settings.toModel(prepared.model.ID)
+			if err != nil {
+				return err
+			}
+			return tx.Create(record).Error
+		}
 		return nil
 	})
 	if transactionErr != nil {
@@ -966,6 +990,50 @@ func Update(param *models.Website) error {
 }
 
 func (service *Service) Update(ctx context.Context, param *models.Website) error {
+	return service.update(ctx, param, nil)
+}
+
+type websiteConfigurationSnapshot struct {
+	content  string
+	settings *WebsiteSettings
+}
+
+// RestoreConfigurationSnapshot publishes the original bytes from a verified
+// local backup of a rootless proxy. The normal publisher validates
+// and reloads the candidate and rolls back if the website/settings write fails.
+func (service *Service) RestoreConfigurationSnapshot(ctx context.Context, snapshot *models.Website, settings *WebsiteSettings, content string) error {
+	if !isProxyWebsite(snapshot) || snapshot.ID <= 0 || strings.TrimSpace(snapshot.RootDir) != "" || strings.TrimSpace(content) == "" {
+		return errors.New("配置快照缺少反向代理站点的有效配置")
+	}
+	copy := *snapshot
+	restore := &websiteConfigurationSnapshot{content: content, settings: settings}
+	_, err := service.Get(copy.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return service.add(ctx, &copy, false, restore)
+	}
+	if err != nil {
+		return err
+	}
+	return service.update(ctx, &copy, restore)
+}
+
+func (restore *websiteConfigurationSnapshot) checkEngine(site *models.Website, engine string) error {
+	if strings.TrimSpace(site.Engine) != "" {
+		archived, err := normalizeWebsiteEngine(site.Engine)
+		if err == nil && archived == engine {
+			return nil
+		}
+	} else if nginxCompatible(engine) {
+		// Older manifests lacked an engine field. Confirm that the snapshot
+		// contains an Nginx-family vhost before passing it to that publisher.
+		if blocks, err := nginxServerBlocks(restore.content); err == nil && len(blocks) > 0 {
+			return nil
+		}
+	}
+	return errors.New("配置快照与当前 Web 引擎不兼容")
+}
+
+func (service *Service) update(ctx context.Context, param *models.Website, restore *websiteConfigurationSnapshot) error {
 	if err := service.validate(); err != nil {
 		return err
 	}
@@ -990,6 +1058,17 @@ func (service *Service) Update(ctx context.Context, param *models.Website) error
 	if err != nil {
 		return err
 	}
+	if restore != nil {
+		if !existing.Enabled || !isProxyWebsite(&existing) || strings.TrimSpace(existing.RootDir) != "" {
+			return errors.New("配置快照只能恢复到已启用且没有本地根目录的反向代理站点")
+		}
+		if param.Name != existing.Name {
+			return errors.New("配置快照的站点名称已变化")
+		}
+		if err := restore.checkEngine(param, ownerEngine); err != nil {
+			return err
+		}
+	}
 	if strings.TrimSpace(param.Engine) != "" {
 		requestedEngine, normalizeErr := normalizeWebsiteEngine(param.Engine)
 		if normalizeErr != nil {
@@ -1013,20 +1092,25 @@ func (service *Service) Update(ctx context.Context, param *models.Website) error
 	if err != nil {
 		return err
 	}
-	previousTLSOptions, err := service.activeTLSOptions(existing.ID, existing.Domain)
-	if err != nil {
-		return err
-	}
-	previous, err := prepareWebsiteWithTLSAndSettings(
-		&existing,
-		service.WebRoot,
-		service.LogRoot,
-		service.challengeRoot(),
-		previousTLSOptions,
-		settings,
-	)
-	if err != nil {
-		return err
+	var previous *preparedWebsite
+	if restore == nil {
+		previousTLSOptions, err := service.activeTLSOptions(existing.ID, existing.Domain)
+		if err != nil {
+			return err
+		}
+		previous, err = prepareWebsiteWithTLSAndSettings(
+			&existing, service.WebRoot, service.LogRoot, service.challengeRoot(), previousTLSOptions, settings,
+		)
+		if err != nil {
+			return err
+		}
+	} else if restore.settings != nil {
+		restoredSettings := *restore.settings
+		restoredSettings.UpdatedAt = time.Now()
+		settings, err = restoredSettings.toModel(existing.ID)
+		if err != nil {
+			return err
+		}
 	}
 	prepared, err := prepareWebsiteWithTLSAndSettings(
 		param,
@@ -1049,6 +1133,34 @@ func (service *Service) Update(ctx context.Context, param *models.Website) error
 	tlsOptions, err := service.activeTLSOptions(existing.ID, prepared.model.Domain)
 	if err != nil {
 		return err
+	}
+	if restore != nil && tlsOptions.Enabled && nginxCompatible(ownerEngine) {
+		// The backup restores a vhost, not the certificate catalog. Avoid
+		// publishing archived paths that would disagree with an active binding.
+		blocks, err := nginxServerBlocks(restore.content)
+		if err != nil {
+			return err
+		}
+		matchesBinding := false
+		for _, block := range blocks {
+			var certMatch, keyMatch bool
+			for _, span := range block.certificates {
+				tokens, err := nginxConfigTokens(restore.content[span[0]:span[1]])
+				if err != nil || len(tokens) < 3 {
+					continue
+				}
+				switch tokens[0].text {
+				case "ssl_certificate":
+					certMatch = tokens[1].text == tlsOptions.CertPath
+				case "ssl_certificate_key":
+					keyMatch = tokens[1].text == tlsOptions.KeyPath
+				}
+			}
+			matchesBinding = matchesBinding || (certMatch && keyMatch && block.tls)
+		}
+		if !matchesBinding {
+			return errors.New("配置快照中的证书与当前站点绑定不一致")
+		}
 	}
 	if tlsOptions.Enabled {
 		prepared, err = prepareWebsiteWithTLSAndSettings(
@@ -1096,11 +1208,14 @@ func (service *Service) Update(ctx context.Context, param *models.Website) error
 	changes := map[string]*string{prepared.configName: nil}
 	if prepared.model.Enabled {
 		content := prepared.config
-		merged, mergeErr := service.preserveCustomWebsiteConfig(&existing, previous.config, content)
-		if mergeErr != nil {
-			return mergeErr
+		if restore != nil {
+			content = restore.content
+		} else {
+			content, err = service.preserveCustomWebsiteConfig(&existing, previous.config, content)
+			if err != nil {
+				return err
+			}
 		}
-		content = merged
 		changes[prepared.configName] = &content
 	}
 	if oldName != prepared.configName {
@@ -1132,6 +1247,9 @@ func (service *Service) Update(ctx context.Context, param *models.Website) error
 		}
 		if err := tx.Save(&prepared.model).Error; err != nil {
 			return err
+		}
+		if restore != nil && restore.settings != nil {
+			return tx.Save(settings).Error
 		}
 		return nil
 	})

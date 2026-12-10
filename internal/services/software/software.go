@@ -816,6 +816,11 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 				groupedResults[i].PHPParallelInstall = adoptedPHPParallelInstall(app.DB(), item.InstallVersion, groupedResults[i].VersionOptions, installedPHPRows)
 			case "nginx":
 				groupedResults[i].ManagementNotice = "Nginx 已接管。支持已验证的服务控制和保留数据卸载；升级需通过显式迁移预检核对模块、配置、证书和服务身份。"
+			case "tengine":
+				if groupedResults[i].InstallVersion == TengineMigrationSourceVersion {
+					groupedResults[i].TengineMigrationVersion = TengineMigrationTargetVersion
+					groupedResults[i].ManagementNotice = "Tengine 已接管。迁移并升级前会校验原配置、证书和服务，确认后保留现有站点。"
+				}
 			case "redis":
 				groupedResults[i].ManagementNotice = "Redis 已接管。支持已验证的服务控制和保留数据卸载；升级需通过显式迁移预检核对原地迁移条件。"
 			case "mysql", "mariadb", "percona", "postgresql", "mongodb":

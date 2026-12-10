@@ -1,11 +1,13 @@
 package app
 
 import (
+	"context"
 	cryptorand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"oneinstack/internal/crypto"
 	"oneinstack/internal/models"
 	accessservice "oneinstack/internal/services/access"
@@ -18,6 +20,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	sqlitelib "modernc.org/sqlite/lib"
 )
 
 var bundledCatalogVersions = map[string][]string{
@@ -29,6 +32,23 @@ var bundledCatalogVersions = map[string][]string{
 }
 
 var ErrInitialAdminExists = errors.New("administrator user already exists")
+var ErrDatabaseCorrupt = errors.New("面板数据库损坏，请从经过验证的备份恢复")
+
+func IsDatabaseCorrupt(err error) bool {
+	if errors.Is(err, ErrDatabaseCorrupt) {
+		return true
+	}
+	var sqliteError interface{ Code() int }
+	if !errors.As(err, &sqliteError) {
+		return false
+	}
+	switch sqliteError.Code() & 0xff {
+	case sqlitelib.SQLITE_CORRUPT, sqlitelib.SQLITE_NOTADB:
+		return true
+	default:
+		return false
+	}
+}
 
 const bootstrapCredentialsFileName = ".bootstrap-credentials"
 
@@ -80,6 +100,9 @@ func InitDB(dbPath string) error {
 		"_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	d, err := gorm.Open(sqlite.Open(dsn), gc)
 	if err != nil {
+		if IsDatabaseCorrupt(err) {
+			return fmt.Errorf("%w: %w", ErrDatabaseMigration, ErrDatabaseCorrupt)
+		}
 		return err
 	}
 	sqlDB, err := d.DB()
@@ -90,10 +113,24 @@ func InitDB(dbPath string) error {
 	// busy timeout serializes short task, audit, and session writes.
 	sqlDB.SetMaxOpenConns(8)
 	sqlDB.SetMaxIdleConns(4)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	var integrity string
+	checkErr := sqlDB.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&integrity)
+	cancel()
+	switch {
+	case IsDatabaseCorrupt(checkErr) || (checkErr == nil && integrity != "ok"):
+		_ = sqlDB.Close()
+		return fmt.Errorf("%w: %w", ErrDatabaseMigration, ErrDatabaseCorrupt)
+	case checkErr != nil:
+		log.Printf("database startup quick_check did not complete: %v", checkErr)
+	}
 	setDB(d)
 	// 检查是否存在用户，如果不存在提示创建管理员
 	err = createTables()
 	if err != nil {
+		if IsDatabaseCorrupt(err) {
+			return fmt.Errorf("%w: %w", ErrDatabaseMigration, ErrDatabaseCorrupt)
+		}
 		if errors.Is(err, ErrDatabaseMigration) {
 			return fmt.Errorf("migrate database: %w", err)
 		}

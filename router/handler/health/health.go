@@ -37,6 +37,9 @@ func Ready(c *gin.Context) {
 	if !ready {
 		status = http.StatusServiceUnavailable
 		result = "unavailable"
+		if checks["database"] == "corrupt" {
+			result = "degraded"
+		}
 	}
 	c.JSON(status, probeResponse{Status: result, Checks: checks})
 }
@@ -61,10 +64,15 @@ func checkReadiness(
 		sqlDB, err := db.DB()
 		if err == nil {
 			ctx, cancel := context.WithTimeout(parent, 2*time.Second)
-			err = sqlDB.PingContext(ctx)
+			// Ping can succeed with a corrupt database because it need only
+			// acquire a connection. Read schema pages without mutating state.
+			var schemaEntries int64
+			err = sqlDB.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&schemaEntries)
 			cancel()
 			if err == nil {
 				checks["database"] = "ok"
+			} else if app.IsDatabaseCorrupt(err) {
+				checks["database"] = "corrupt"
 			}
 		}
 	}

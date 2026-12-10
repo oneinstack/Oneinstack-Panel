@@ -341,7 +341,9 @@ func (installer *Installer) resolveInstallParams(ctx context.Context, params *in
 	if params == nil {
 		return nil, &InstallParameterError{Field: "install", Message: "installation parameters are required"}
 	}
-	if !params.MigrateExistingNginx || (params.Key != "webserver" && params.Key != "nginx") {
+	nginxMigration := params.MigrateExistingNginx && (params.Key == "webserver" || params.Key == "nginx")
+	tengineMigration := params.TengineMigration != nil && params.Key == "tengine"
+	if !nginxMigration && !tengineMigration {
 		if err := legacyoneinstack.ProtectInstallation(app.DB(), params.Key, params.Version, params.Parameters); err != nil {
 			return nil, err
 		}
@@ -363,6 +365,7 @@ func (installer *Installer) resolveInstallParams(ctx context.Context, params *in
 		"nginxPort",
 		"openresty-port",
 		"openrestyPort",
+		"tengine-port",
 		"caddy-port",
 		"caddyPort",
 		"mysql-port",

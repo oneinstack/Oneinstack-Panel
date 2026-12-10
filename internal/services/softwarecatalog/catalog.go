@@ -22,6 +22,7 @@ import (
 	"oneinstack/config"
 	"oneinstack/internal/models"
 	"oneinstack/internal/panelidentity"
+	"oneinstack/internal/services/componentstate"
 	"oneinstack/internal/services/scriptregistry"
 
 	"gorm.io/gorm"
@@ -444,6 +445,17 @@ func (m *Manager) apply(document Document, packageVersions, publishedPackageVers
 					}
 					if err := tx.Create(&row).Error; err != nil {
 						return err
+					}
+				}
+				if product.Key == "php" && row.Installed {
+					if params, err := componentstate.ParsePHPRuntimeParameters(row.RuntimeParamsJSON); err == nil {
+						installedVersion := row.InstallVersion
+						if installedVersion == "" {
+							installedVersion = row.Version
+						}
+						if slot := componentstate.PHPRuntimeSlot(installedVersion, params); slot != "default" && slot != "invalid" {
+							values["service_name"] = "php-fpm-" + slot
+						}
 					}
 				}
 				if err := tx.Model(&models.Software{}).

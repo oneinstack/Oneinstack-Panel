@@ -9,14 +9,28 @@ import (
 	"oneinstack/internal/services/scriptregistry"
 )
 
+// TengineMigrationSource is constructed from the verified local runtime.
+type TengineMigrationSource struct {
+	Service      string
+	UnitPath     string
+	PID          string
+	Binary       string
+	Config       string
+	ConfigSHA256 string
+	FileChecks   string
+	HTTPStatus   int
+	Enabled      bool
+}
+
 type InstallParams struct {
-	IdempotencyKey       string `json:"-"`
-	MigrateExistingNginx bool   `json:"-"`
-	Key                  string `json:"key"`      //安装的服务
-	Version              string `json:"version"`  //安装的版本
-	Port                 string `json:"port"`     //端口
-	Username             string `json:"username"` //账号
-	Pwd                  string `json:"pwd"`      //密码
+	TengineMigration     *TengineMigrationSource `json:"-"`
+	IdempotencyKey       string                  `json:"-"`
+	MigrateExistingNginx bool                    `json:"-"`
+	Key                  string                  `json:"key"`      //安装的服务
+	Version              string                  `json:"version"`  //安装的版本
+	Port                 string                  `json:"port"`     //端口
+	Username             string                  `json:"username"` //账号
+	Pwd                  string                  `json:"pwd"`      //密码
 	// Parameters contains component-specific values declared by the signed
 	// package manifest. It is intentionally not persisted with task metadata.
 	Parameters map[string]string `json:"parameters,omitempty"`

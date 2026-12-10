@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -274,7 +275,10 @@ func (service *Service) UpdateSettings(
 			return nil, readErr
 		}
 		if readErr == nil {
-			content = mergeWebsiteSettingsConfig(previous.config, prepared.config, string(current))
+			content, err = mergeStructuredWebsiteSettings(prepared.model.Engine, previous.config, prepared.config, string(current))
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Publish the runtime configuration before opening the database write
@@ -308,6 +312,180 @@ func (service *Service) UpdateSettings(
 		return nil, err
 	}
 	return &WebsiteSettingsDocument{Website: *site, Settings: settings}, nil
+}
+
+// Apply settings inside each matching server block. Comparing the full file
+// by line can match a closing brace or a repeated directive in the wrong
+// block, especially when live HTTPS isn't represented in the certificate DB.
+func mergeStructuredWebsiteSettings(engine, previous, rendered, current string) (string, error) {
+	if current == previous {
+		return rendered, nil
+	}
+	if !nginxCompatible(engine) {
+		return mergeWebsiteSettingsConfig(previous, rendered, current), nil
+	}
+	baseBlocks, err := nginxServerBlocks(previous)
+	if err != nil {
+		return "", err
+	}
+	desiredBlocks, err := nginxServerBlocks(rendered)
+	if err != nil {
+		return "", err
+	}
+	currentBlocks, err := nginxServerBlocks(current)
+	if err != nil {
+		return "", err
+	}
+	match := func(blocks []nginxServerBlock, live nginxServerBlock) (nginxServerBlock, bool) {
+		var plain *nginxServerBlock
+		for index, block := range blocks {
+			if block.names != live.names {
+				continue
+			}
+			if block.tls == live.tls {
+				return block, true
+			}
+			if !block.tls {
+				plain = &blocks[index]
+			}
+		}
+		if plain != nil {
+			return *plain, true
+		}
+		return nginxServerBlock{}, false
+	}
+
+	var result strings.Builder
+	offset := 0
+	matched := false
+	for _, live := range currentBlocks {
+		base, ok := match(baseBlocks, live)
+		if !ok {
+			continue
+		}
+		desired, ok := match(desiredBlocks, live)
+		if !ok {
+			continue
+		}
+		matched = true
+		result.WriteString(current[offset:live.open])
+		body, err := mergeNginxSettingsBlock(previous[base.open:base.end-1], rendered[desired.open:desired.end-1], current[live.open:live.end-1])
+		if err != nil {
+			return "", err
+		}
+		result.WriteString(body)
+		offset = live.end - 1
+	}
+	if !matched {
+		return "", fmt.Errorf("%w: 当前配置中未找到与站点域名匹配的 server 块", ErrWebsiteConflict)
+	}
+	result.WriteString(current[offset:])
+	return result.String(), nil
+}
+
+type nginxSettingsDirective struct {
+	key        string
+	start, end int
+}
+
+func nginxSettingsDirectives(body string) ([]nginxSettingsDirective, error) {
+	tokens, err := nginxConfigTokens(body)
+	if err != nil {
+		return nil, err
+	}
+	var directives []nginxSettingsDirective
+	for start, index := 0, 0; index < len(tokens); index++ {
+		token := tokens[index]
+		delimiter := body[token.start:token.end]
+		if token.depth != 0 || (delimiter != ";" && delimiter != "}") {
+			continue
+		}
+		key := tokens[start].text
+		switch key {
+		case "location":
+			end := start + 1
+			for end < index && body[tokens[end].start:tokens[end].end] != "{" {
+				end++
+			}
+			var parts []string
+			for _, arg := range tokens[start+1 : end] {
+				// Prefix and priority-prefix locations own the same path.
+				if arg.text != "^~" {
+					parts = append(parts, arg.text)
+				}
+			}
+			key += " " + strings.Join(parts, " ")
+		case "add_header":
+			if start+1 < index {
+				key += " " + strings.ToLower(tokens[start+1].text)
+			}
+		case "allow", "deny":
+			// Nginx evaluates these rules in order, including the final deny all.
+			key = "access"
+		}
+		directives = append(directives, nginxSettingsDirective{key: key, start: tokens[start].start, end: token.end})
+		start = index + 1
+	}
+	return directives, nil
+}
+
+func mergeNginxSettingsBlock(previous, rendered, current string) (string, error) {
+	base, err := nginxSettingsDirectives(previous)
+	if err != nil {
+		return "", err
+	}
+	desired, err := nginxSettingsDirectives(rendered)
+	if err != nil {
+		return "", err
+	}
+	live, err := nginxSettingsDirectives(current)
+	if err != nil {
+		return "", err
+	}
+	group := func(body string, directives []nginxSettingsDirective) map[string][]string {
+		groups := make(map[string][]string)
+		for _, item := range directives {
+			groups[item.key] = append(groups[item.key], body[item.start:item.end])
+		}
+		return groups
+	}
+	before, after := group(previous, base), group(rendered, desired)
+	changed := func(key string) bool { return !slices.Equal(before[key], after[key]) }
+	if previous == rendered {
+		return current, nil
+	}
+
+	var result strings.Builder
+	offset := 0
+	for _, item := range live {
+		if !changed(item.key) {
+			continue
+		}
+		// Drop the entire directive or nested block, keeping adjacent custom
+		// directives, comments and other server blocks in place.
+		start := strings.LastIndexByte(current[:item.start], '\n') + 1
+		if start < offset || strings.TrimSpace(current[start:item.start]) != "" {
+			start = item.start
+		}
+		end := item.end
+		if newline := strings.IndexByte(current[end:], '\n'); newline >= 0 && strings.TrimSpace(current[end:end+newline]) == "" {
+			end += newline + 1
+		}
+		result.WriteString(current[offset:start])
+		offset = end
+	}
+	result.WriteString(current[offset:])
+	for _, item := range desired {
+		if changed(item.key) {
+			result.WriteString("\n    ")
+			result.WriteString(rendered[item.start:item.end])
+		}
+	}
+	content := result.String()
+	if !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	return content, nil
 }
 
 // mergeWebsiteSettingsConfig applies the structured-settings render while

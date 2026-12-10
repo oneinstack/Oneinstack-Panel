@@ -389,6 +389,12 @@ func taskManager(c *gin.Context) (*certificateService.Manager, bool) {
 }
 
 func catalogError(c *gin.Context, err error, message string) {
+	if errors.Is(err, certificateService.ErrCertificateRollbackFailed) {
+		appErr := core.NewErrorWithDetail(core.ErrInternalError, message, certificateService.SafeCertificateErrorDetail(err))
+		appErr.StableCode = certificateService.RollbackFailedCode
+		core.HandleError(c, appErr)
+		return
+	}
 	var validationErr *certificateService.RequestValidationError
 	if errors.As(err, &validationErr) {
 		appErr := core.NewErrorWithDetail(core.ErrInvalidParameter, validationErr.Message, validationErr.Message)

@@ -3,12 +3,14 @@ package software
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 	"oneinstack/app"
 	"oneinstack/internal/models"
+	"oneinstack/internal/services/componentstate"
 	"oneinstack/internal/services/legacyoneinstack"
 	"oneinstack/internal/services/script"
 	"oneinstack/router/input"
@@ -92,7 +94,7 @@ func legacyUninstallScript(ctx context.Context, params *input.RemoveParams) (*sc
 	if policy == "" {
 		policy = installParameterValue(params.Parameters, "data-policy")
 	}
-	plan, err := legacyoneinstack.PlanUninstall(ctx, app.DB(), params.Name, params.Version, policy)
+	plan, err := PlanAdoptedUninstall(ctx, app.DB(), params.Name, params.Version, policy)
 	if err != nil || plan == nil {
 		return nil, nil, plan != nil, err
 	}
@@ -136,6 +138,13 @@ func (installer *Installer) legacyServiceAction(ctx context.Context, component, 
 	}
 	if action == "reload" && v["CanReload"] != "yes" {
 		return "", true, errors.New("service does not support reload")
+	}
+	if c.Key == "php" && action == "stop" {
+		componentstate.WebServerConfigMu.Lock()
+		defer componentstate.WebServerConfigMu.Unlock()
+		if err := CheckAdoptedPHPDependencies(ctx, app.DB(), c); err != nil {
+			return "", true, fmt.Errorf("RUNTIME_DEPENDENCY_BUSY: %w", err)
+		}
 	}
 	info := &script.ScriptInfo{Name: c.ID, Content: legacyoneinstack.ServiceScript, Source: legacyoneinstack.Origin, ActionName: action, Version: c.Version, Params: map[string]string{"LEGACY_ACTION": action, "LEGACY_SERVICE": c.Service, "LEGACY_COMPONENT": c.ID, "LEGACY_BINARY": c.Binary, "LEGACY_CONFIG": c.Config, "LEGACY_INSTALL_DIR": c.InstallDir}, Timeouts: map[string]time.Duration{action: 120 * time.Second}}
 	name, err := installer.scriptManager.ExecuteScriptTask(ctx, info, &input.InstallParams{Key: row.Key, Version: version}, logPath, observer)

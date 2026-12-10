@@ -11,6 +11,7 @@ var operationPermissions = map[string]string{
 	"website.toggle":                  PermissionWebsiteWrite,
 	"software.install":                PermissionSoftwareWrite,
 	"software.nginx_migrate":          PermissionSoftwareWrite,
+	"software.tengine_migrate":        PermissionSoftwareWrite,
 	"software.redis_migrate":          PermissionSoftwareWrite,
 	"software.uninstall":              PermissionSoftwareWrite,
 	"software.service_action":         PermissionServiceWrite,

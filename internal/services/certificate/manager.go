@@ -1187,7 +1187,10 @@ func (manager *Manager) failTask(task *models.CertificateTask, code string, err 
 	if isManagedCertificateTask(task.Operation) {
 		message = SafeCertificateErrorDetail(err)
 	}
-	if errors.Is(err, context.Canceled) || task.CancelRequested {
+	if errors.Is(err, ErrCertificateRollbackFailed) {
+		code = RollbackFailedCode
+		message = SafeCertificateErrorDetail(err)
+	} else if errors.Is(err, context.Canceled) || task.CancelRequested {
 		if manager.stopping.Load() {
 			status = models.CertificateTaskStatusInterrupted
 			code = "PANEL_STOPPED"
@@ -1316,6 +1319,9 @@ func certificateBindStageErrorDetail(err *certificateBindStageError) string {
 // into actionable text without exposing absolute paths or raw lower-level
 // errors through task APIs.
 func SafeCertificateErrorDetail(err error) string {
+	if errors.Is(err, ErrCertificateRollbackFailed) {
+		return "证书绑定状态保存失败，Web Server 配置回滚也未完成。请根据错误日志核对站点配置与 HTTPS 状态，恢复后再重试。"
+	}
 	var safe interface{ SafeErrorDetail(error) string }
 	if errors.As(err, &safe) {
 		return safe.SafeErrorDetail(err)
