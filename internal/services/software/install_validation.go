@@ -1058,7 +1058,11 @@ func validateClosedLoopCatalogVersion(params *input.InstallParams) error {
 		versionPattern = minioReleasePattern
 		versionShape = "RELEASE.YYYY-MM-DDThh-mm-ssZ"
 	}
-	if !versionPattern.MatchString(version) {
+	if isManagedMySQLInstallKey(key) {
+		if !mysqlInstallationVersionAllowed(version) {
+			return &InstallParameterError{Field: "version", Message: mysqlVersionSelectionMessage}
+		}
+	} else if !versionPattern.MatchString(version) {
 		return &InstallParameterError{Field: "version", Message: fmt.Sprintf("版本必须是 %s 精确版本，并且属于 Center 已发布的可安装版本", versionShape)}
 	}
 	db := app.DB()
