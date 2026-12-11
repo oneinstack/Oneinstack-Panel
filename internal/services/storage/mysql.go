@@ -116,7 +116,12 @@ func (s *MysqlOP) ConnectContext(ctx context.Context) error {
 	if identity != nil {
 		var port int
 		var version string
-		if err := sqlDB.QueryRowContext(pingContext, "SELECT @@port, @@version").Scan(&port, &version); err != nil {
+		versionQuery := "SELECT @@port, @@version"
+		// Four-part MySQL releases expose the update number separately from @@version.
+		if strings.Count(identity.version, ".") == 3 {
+			versionQuery = "SELECT @@port, @@GLOBAL.version_with_update"
+		}
+		if err := sqlDB.QueryRowContext(pingContext, versionQuery).Scan(&port, &version); err != nil {
 			_ = sqlDB.Close()
 			return wrapConnectionError(err)
 		}
