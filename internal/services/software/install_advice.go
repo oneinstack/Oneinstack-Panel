@@ -200,7 +200,7 @@ func GetInstallAdvice(ctx context.Context, req InstallAdviceRequest) (InstallAdv
 	rules := hostResourceRules(ctx, manager, status.Revision)
 	profiles := map[string]softwarecatalog.ResourceRule{}
 	for _, row := range rows {
-		if req.Key == "db" && row.Version != managedMySQLPublishedVersion {
+		if req.Key == "db" && !mysqlInstallationVersionAllowed(row.Version) {
 			continue
 		}
 		if req.Key == "php" && ValidatePHPInstallationVersion(row.Version) != nil {
@@ -219,6 +219,12 @@ func GetInstallAdvice(ctx context.Context, req InstallAdviceRequest) (InstallAdv
 	}
 	if len(result.Versions) == 0 {
 		return result, errors.New("当前主机没有已解析的可安装版本")
+	}
+	if req.Key == "db" {
+		preferred := mysqlPreferredInstallVersion(result.Versions)
+		if result.Recommended == "" || result.Recommended == managedMySQLPublishedVersion {
+			result.Recommended = preferred
+		}
 	}
 	if result.Recommended == "" {
 		result.Recommended = result.Versions[0]
@@ -271,6 +277,9 @@ func GetInstallAdvice(ctx context.Context, req InstallAdviceRequest) (InstallAdv
 	if initial, known := profiles[result.Recommended]; known {
 		if metric, threshold := constraint(initial); metric != "" {
 			for _, v := range result.Versions {
+				if req.Key == "db" && v == managedMySQLPublishedVersion {
+					continue
+				}
 				candidate, ok := profiles[v]
 				if !ok {
 					continue

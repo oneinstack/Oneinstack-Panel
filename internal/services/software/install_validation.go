@@ -108,7 +108,7 @@ func (e *InstallParameterError) InstallationMessage() string {
 		return "安装参数不能使用过于宽泛的系统目录，请指定更具体的目录后重试"
 	case "PHP 版本必须是 x.y.z 精确版本，并且属于 Center 已发布的版本":
 		return message
-	case "MySQL 版本必须选择 Panel 返回的精确可安装版本 8.0.46":
+	case mysqlVersionSelectionMessage:
 		return message
 	case "MariaDB 版本必须是 10.11.19 或 11.4.13":
 		return message
@@ -937,11 +937,8 @@ func ValidateManagedMySQLVersion(db *gorm.DB, key, version string) error {
 		return nil
 	}
 	version = strings.TrimSpace(version)
-	if version != managedMySQLPublishedVersion {
-		return &InstallParameterError{
-			Field:   "version",
-			Message: fmt.Sprintf("MySQL 版本必须选择 Panel 返回的精确可安装版本 %s", managedMySQLPublishedVersion),
-		}
+	if !mysqlInstallationVersionAllowed(version) {
+		return &InstallParameterError{Field: "version", Message: mysqlVersionSelectionMessage}
 	}
 	if db == nil {
 		return nil

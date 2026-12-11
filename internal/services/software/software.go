@@ -38,8 +38,6 @@ var softwareCategoryOrder = []string{
 	"AI / 大模型",
 }
 
-const managedMySQLPublishedVersion = "8.0.46"
-
 const defaultComponentStateRoot = "/var/lib/oneinstack/components"
 
 func reconcileStalePhpMyAdminState(database *gorm.DB) error {
@@ -608,6 +606,7 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		}
 	}
 	versionOptions := make(map[string][]output.VersionOption)
+	mysqlPackageVersions := make(map[string]map[string]string)
 	var installedPHPRows []models.Software
 	versionLines := make(map[string][]string)
 	catalogActive := make(map[string]bool)
@@ -637,6 +636,12 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 			}
 			if row.CatalogVisible && installable {
 				hostHasPackage[row.Key] = true
+				if isManagedMySQLInstallKey(row.Key) {
+					if mysqlPackageVersions[row.Key] == nil {
+						mysqlPackageVersions[row.Key] = make(map[string]string)
+					}
+					mysqlPackageVersions[row.Key][row.Version] = strings.TrimSpace(row.LatestPackageVersion)
+				}
 			}
 			versionOptions[row.Key] = append(versionOptions[row.Key], output.VersionOption{
 				Version:            row.Version,
@@ -785,6 +790,9 @@ func List(param *input.SoftwareParam) (*services.PaginatedResult[output.Software
 		}
 		groupedResults[i].Params = params
 		normalizeMySQLVersionPresentation(&groupedResults[i])
+		if isManagedMySQLInstallKey(item.Key) {
+			groupedResults[i].LatestPackageVersion = mysqlPackageVersions[item.Key][groupedResults[i].RecommendedVersion]
+		}
 		hydrateFirewalldInstallation(&groupedResults[i])
 		normalizeExactVersionPresentation(&groupedResults[i])
 		normalizeNginxVersionPresentation(&groupedResults[i])
@@ -913,44 +921,56 @@ func splitSoftwareVersions(value string) []string {
 	return result
 }
 
-// normalizeMySQLVersionPresentation keeps the version line as an internal
-// catalog resolution detail. The application list must expose only the exact
-// version whose Center package has been resolved for this Panel host.
+// MySQL offers exact host-resolved releases. Installed instances only expose
+// the qualified 8.0 patch path or their current exact LTS release.
 func normalizeMySQLVersionPresentation(item *output.Software) {
 	if item == nil || (!strings.EqualFold(strings.TrimSpace(item.Key), "db") &&
 		!strings.EqualFold(strings.TrimSpace(item.Component), "mysql")) {
 		return
 	}
-	item.SecurityWarning = mysqlEOLWarning
+	catalogRecommendation := strings.TrimSpace(item.RecommendedVersion)
 	item.VersionLines = []string{}
 	item.Versions = []string{}
 	item.RecommendedVersion = ""
 	item.Installable = false
-
-	if !item.CatalogManaged {
-		item.VersionOptions = []output.VersionOption{}
-		return
+	source := strings.TrimSpace(item.RuntimeVersion)
+	if source == "" {
+		source = strings.TrimSpace(item.InstallVersion)
+	}
+	if item.Installed && (source == "" || strings.HasPrefix(source, "8.0.")) {
+		item.SecurityWarning = mysqlEOLWarning
 	}
 
-	options := make([]output.VersionOption, 0, 1)
-	for _, option := range item.VersionOptions {
-		if strings.TrimSpace(option.Version) != managedMySQLPublishedVersion ||
-			!option.Enabled || !option.Installable {
-			continue
+	options := make([]output.VersionOption, 0, len(item.VersionOptions))
+	if item.CatalogManaged {
+		for _, option := range item.VersionOptions {
+			option.Version = strings.TrimSpace(option.Version)
+			if !mysqlInstallationVersionAllowed(option.Version) || !option.Enabled || !option.Installable ||
+				slices.Contains(item.Versions, option.Version) {
+				continue
+			}
+			if item.Installed && option.Version != source &&
+				!(option.Version == managedMySQLPublishedVersion && mysqlPatchUpgradeSourceSupported(source)) {
+				continue
+			}
+			option.Line = ""
+			option.AllowCustomVersion = false
+			options = append(options, option)
+			item.Versions = append(item.Versions, option.Version)
 		}
-		option.Line = ""
-		option.AllowCustomVersion = false
-		option.Recommended = true
-		options = append(options, option)
-		break
 	}
 	item.VersionOptions = options
-	if len(options) == 0 {
-		return
+	item.RecommendedVersion = mysqlPreferredInstallVersion(item.Versions)
+	if catalogRecommendation != managedMySQLPublishedVersion && slices.Contains(item.Versions, catalogRecommendation) {
+		item.RecommendedVersion = catalogRecommendation
 	}
-	item.Versions = []string{managedMySQLPublishedVersion}
-	item.RecommendedVersion = managedMySQLPublishedVersion
-	item.Installable = true
+	item.Installable = len(options) > 0
+	if !item.Installed && item.RecommendedVersion == managedMySQLPublishedVersion {
+		item.SecurityWarning = mysqlEOLWarning
+	}
+	for i := range item.VersionOptions {
+		item.VersionOptions[i].Recommended = item.VersionOptions[i].Version == item.RecommendedVersion
+	}
 }
 
 // normalizeExactVersionPresentation hides internal version lines for the

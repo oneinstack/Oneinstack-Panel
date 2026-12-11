@@ -47,9 +47,8 @@ func normalizeActionAvailability(item *output.Software, catalogActive, hostHasPa
 		mysqlSourceVersion = strings.TrimSpace(item.InstallVersion)
 	}
 	mysqlPatchSourceUnsupported := mysqlComponent && item.Installed &&
-		(!strings.HasPrefix(mysqlSourceVersion, "8.0.") ||
-			scriptregistry.ComparePackageVersions(mysqlSourceVersion, "8.0.35") < 0 ||
-			scriptregistry.ComparePackageVersions(mysqlSourceVersion, managedMySQLPublishedVersion) > 0)
+		!mysqlPatchUpgradeSourceSupported(mysqlSourceVersion) &&
+		mysqlSourceVersion != mysql84LTSVersion && mysqlSourceVersion != mysql97LTSVersion
 	if mysqlComponent && item.Installed && mysqlSourceVersion != "" &&
 		!strings.HasPrefix(mysqlSourceVersion, "8.0.") && item.SecurityWarning == mysqlEOLWarning {
 		item.SecurityWarning = ""

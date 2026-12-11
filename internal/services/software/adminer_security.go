@@ -26,7 +26,7 @@ func (e *AdminerSecurityUpdateError) UserMessage(locale string) string {
 func ValidateInstallationSecurity(component, version string) error {
 	switch strings.ToLower(strings.TrimSpace(component)) {
 	case "mysql":
-		if strings.TrimSpace(version) != managedMySQLPublishedVersion {
+		if !mysqlInstallationVersionAllowed(version) {
 			return &MySQLSecurityUpdateError{Version: version}
 		}
 		return nil

@@ -8,7 +8,39 @@ import (
 	"oneinstack/internal/services/scriptregistry"
 )
 
-const mysqlEOLWarning = "MySQL 8.0 已停止支持；8.0.46 仅为 April 2026 CPU 过渡补丁，迁移受支持的 LTS 需单独验收。"
+const (
+	managedMySQLPublishedVersion = "8.0.46"
+	mysql84LTSVersion            = "8.4.13.1"
+	mysql97LTSVersion            = "9.7.4.1"
+	mysqlEOLWarning              = "MySQL 8.0 已停止支持；8.0.46 仅为过渡补丁。迁移到 LTS 需单独验收。"
+	mysqlVersionSelectionMessage = "MySQL 版本必须选择 Panel 返回的精确可安装版本"
+)
+
+func mysqlInstallationVersionAllowed(version string) bool {
+	switch strings.TrimSpace(version) {
+	case managedMySQLPublishedVersion, mysql84LTSVersion, mysql97LTSVersion:
+		return true
+	default:
+		return false
+	}
+}
+
+func mysqlPatchUpgradeSourceSupported(version string) bool {
+	return strings.HasPrefix(version, "8.0.") &&
+		scriptregistry.ComparePackageVersions(version, "8.0.35") >= 0 &&
+		scriptregistry.ComparePackageVersions(version, managedMySQLPublishedVersion) <= 0
+}
+
+func mysqlPreferredInstallVersion(versions []string) string {
+	for _, version := range []string{mysql84LTSVersion, mysql97LTSVersion, managedMySQLPublishedVersion} {
+		for _, available := range versions {
+			if available == version {
+				return version
+			}
+		}
+	}
+	return ""
+}
 
 type MySQLSecurityUpdateError struct {
 	Version        string
@@ -24,9 +56,9 @@ func (e *MySQLSecurityUpdateError) Error() string {
 }
 func (e *MySQLSecurityUpdateError) UserMessage(locale string) string {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "en") {
-		return "Refresh the component index or offline bundle and select a published, host-qualified MySQL 8.0.46 transitional CPU package. MySQL 8.0 is end-of-life; a supported LTS migration requires separate qualification."
+		return "Refresh the component index or offline bundle and select an exact MySQL release qualified for this host. MySQL 8.0 is end-of-life; migrating existing databases to LTS requires separate qualification."
 	}
-	return "请刷新组件索引或离线包，选择匹配主机且已通过验收的 MySQL 8.0.46 过渡补丁包。" + mysqlEOLWarning
+	return "请刷新组件索引或离线包，选择已发布且匹配当前主机的 MySQL 精确版本。" + mysqlEOLWarning
 }
 
 func validateMySQLInstallationPackage(component, version string) error {
