@@ -14,9 +14,11 @@ import (
 )
 
 var (
-	componentIDPattern         = regexp.MustCompile(`^[a-z][a-z0-9-]{1,63}$`)
-	versionPattern             = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){1,2}(?:[-+][0-9A-Za-z.-]+)?$`)
-	softwareVersionPattern     = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?$`)
+	componentIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,63}$`)
+	versionPattern     = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){1,2}(?:[-+][0-9A-Za-z.-]+)?$`)
+	// "system" is the Fail2ban distribution-package mode: it has no pinned
+	// upstream release but still carries a source record per architecture.
+	softwareVersionPattern     = regexp.MustCompile(`^(?:system|v?[0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?)$`)
 	minioReleasePattern        = regexp.MustCompile(`^RELEASE\.[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z$`)
 	softwareVersionLinePattern = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+)*\.x$`)
 	parameterPattern           = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{1,63}$`)

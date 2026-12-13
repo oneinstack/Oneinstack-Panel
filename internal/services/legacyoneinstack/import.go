@@ -253,7 +253,12 @@ func Installed(db *gorm.DB, value string) (*models.Software, error) {
 		return nil, nil
 	}
 	var row models.Software
-	err := db.Where("installed = ? AND origin = ? AND (`key` = ? OR component = ?)", true, Origin, value, value).Order("install_time DESC, id DESC").First(&row).Error
+	// Records created by an older Panel build can carry an empty origin while
+	// the installed layout is still the external OneinStack one. Treat an empty
+	// origin as legacy so lifecycle/website publishing does not fall through to
+	// the managed layout (which ends in a 400 or a succeeded-without-artifacts
+	// create). A row explicitly owned by the catalog never matches.
+	err := db.Where("installed = ? AND (origin = ? OR origin = '') AND (`key` = ? OR component = ?)", true, Origin, value, value).Order("install_time DESC, id DESC").First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -268,10 +273,15 @@ func ProtectMutation(db *gorm.DB, value string) error {
 	if err != nil {
 		return err
 	}
-	if row != nil {
-		return MigrationUnavailableError{Component: row.Component}
+	if row == nil {
+		return nil
 	}
-	return nil
+	// Installed rows without legacy metadata are Panel-managed even when an
+	// older build left origin empty; only adopted rows need migration first.
+	if row.Origin != Origin && strings.TrimSpace(row.LegacyMetadata) == "" {
+		return nil
+	}
+	return MigrationUnavailableError{Component: row.Component}
 }
 
 // A script-adopted default PHP must not block a separate managed slot.

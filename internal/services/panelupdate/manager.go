@@ -38,18 +38,21 @@ type Manager struct {
 }
 
 type updateSnapshot struct {
-	OperationID       string            `json:"operationId"`
-	BackupPath        string            `json:"backupPath"`
-	PreviousTarget    string            `json:"previousTarget"`
-	OldBundledPath    string            `json:"oldBundledPath,omitempty"`
-	BundledSwitchPlan bool              `json:"bundledSwitchPlanned"`
-	BundledHadOld     bool              `json:"bundledHadPrevious"`
-	BundledSwitched   bool              `json:"bundledSwitched"`
-	TargetReleasePath string            `json:"targetReleasePath,omitempty"`
-	WasActive         bool              `json:"wasActive"`
-	Files             map[string]string `json:"files"`
-	ManagedFiles      []string          `json:"managedFiles"`
-	CreatedAt         time.Time         `json:"createdAt"`
+	OperationID       string `json:"operationId"`
+	BackupPath        string `json:"backupPath"`
+	PreviousTarget    string `json:"previousTarget"`
+	OldBundledPath    string `json:"oldBundledPath,omitempty"`
+	BundledSwitchPlan bool   `json:"bundledSwitchPlanned"`
+	BundledHadOld     bool   `json:"bundledHadPrevious"`
+	BundledSwitched   bool   `json:"bundledSwitched"`
+	TargetReleasePath string `json:"targetReleasePath,omitempty"`
+	WasActive         bool   `json:"wasActive"`
+	// ListeningPorts is the pre-switch listener baseline used to prove the
+	// update did not take a site or service down.
+	ListeningPorts []int             `json:"listeningPorts,omitempty"`
+	Files          map[string]string `json:"files"`
+	ManagedFiles   []string          `json:"managedFiles"`
+	CreatedAt      time.Time         `json:"createdAt"`
 }
 
 func NewManager(config Config) (*Manager, error) {
@@ -216,10 +219,17 @@ func (m *Manager) Apply(ctx context.Context) (finalStatus Status, finalErr error
 	}
 
 	wasActive := m.service.IsActive(ctx)
+	// Capture the listener baseline before anything switches. Failure to read
+	// it (no ss/netstat) is not fatal; an empty baseline simply skips the check.
+	baselinePorts, baselineErr := listeningPorts(ctx, m.runner)
+	if baselineErr != nil {
+		baselinePorts = nil
+	}
 	snapshot, err := m.beginSnapshot(operationID, wasActive)
 	if err != nil {
 		return m.fail(&status, fmt.Errorf("begin update snapshot: %w", err))
 	}
+	snapshot.ListeningPorts = baselinePorts
 	status.BackupPath = snapshot.BackupPath
 
 	rollbackOnFailure := func(cause error) (Status, error) {
@@ -315,6 +325,9 @@ func (m *Manager) Apply(ctx context.Context) (finalStatus Status, finalErr error
 		if err := m.health.WaitReady(ctx, m.config.HealthURL, m.config.HealthTimeout); err != nil {
 			return rollbackOnFailure(fmt.Errorf("%w: %v", ErrHealthCheckFailed, err))
 		}
+	}
+	if err := m.verifyListeningPorts(ctx, snapshot.ListeningPorts); err != nil {
+		return rollbackOnFailure(err)
 	}
 
 	finished := m.now().UTC()

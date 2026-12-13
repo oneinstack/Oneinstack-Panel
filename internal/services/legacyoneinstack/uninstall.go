@@ -85,6 +85,12 @@ func PlanUninstall(ctx context.Context, db *gorm.DB, value, version, policy stri
 	if policy != "" && policy != "preserve" {
 		return nil, uninstallBlocked("接管组件仅支持保留数据卸载；网站、配置和数据库数据不会删除")
 	}
+	if row.Origin != Origin && strings.TrimSpace(row.LegacyMetadata) == "" {
+		// Installed by the Panel (or imported before origins were recorded):
+		// there is no external service to archive, so the managed uninstall
+		// path owns this row.
+		return nil, nil
+	}
 	c, err := DecodeComponent(row.LegacyMetadata)
 	if err != nil {
 		return nil, uninstallBlocked("接管信息无效，请先刷新发现后重新预览卸载")
