@@ -1163,7 +1163,7 @@ func (s *Service) SetPingBlocked(ctx context.Context, blocked bool) error {
 		return s.runOperations(ctx, BackendFirewalld, operations)
 	case BackendIPTables:
 		if !state.Persistent {
-			return fmt.Errorf("%w: iptables 缺少 netfilter-persistent", ErrUnsupported)
+			return fmt.Errorf("%w: iptables 缺少可用的持久化方式（netfilter-persistent 或 /etc/sysconfig/iptables 布局）", ErrUnsupported)
 		}
 		add := []string{"-A", "INPUT", "-p", "icmp", "--icmp-type", "echo-request", "-m", "comment", "--comment", "oneinstack:ping", "-j", "DROP"}
 		del := append([]string{}, add...)

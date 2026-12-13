@@ -4,11 +4,68 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"oneinstack/internal/models"
 )
+
+const (
+	// iptablesPersistenceNetfilter is the Debian/Ubuntu persistence helper.
+	iptablesPersistenceNetfilter = "netfilter-persistent"
+	// iptablesPersistenceSysconfig is the RHEL/CentOS layout: rules live in
+	// /etc/sysconfig/iptables and are restored at boot by iptables-services.
+	iptablesPersistenceSysconfig = "sysconfig"
+)
+
+// var so tests can point at a temporary directory.
+var sysconfigIPTablesPath = "/etc/sysconfig/iptables"
+
+// iptablesPersistence reports how this host persists iptables rules. It never
+// falls back to a backend of another distribution family; an empty result means
+// rules must stay read-only so a reboot cannot silently drop them.
+func iptablesPersistence(runner CommandRunner) string {
+	if _, err := runner.LookPath(iptablesPersistenceNetfilter); err == nil {
+		return iptablesPersistenceNetfilter
+	}
+	if _, err := runner.LookPath("iptables-save"); err != nil {
+		return ""
+	}
+	// Allow creating the file the first time, but only on hosts that already
+	// use the sysconfig layout (CentOS 7 ships the directory without the file).
+	if info, err := os.Stat(filepath.Dir(sysconfigIPTablesPath)); err == nil && info.IsDir() {
+		return iptablesPersistenceSysconfig
+	}
+	return ""
+}
+
+func saveIPTablesSysconfig(ctx context.Context, runner CommandRunner) error {
+	output, err := runner.Run(ctx, "iptables-save")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(sysconfigIPTablesPath), 0755); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(sysconfigIPTablesPath), ".oneinstack-iptables-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	if _, err := temp.Write(output); err == nil {
+		err = temp.Chmod(0644)
+	} else {
+		temp.Chmod(0644)
+	}
+	syncErr := temp.Sync()
+	closeErr := temp.Close()
+	if err := errors.Join(err, syncErr, closeErr); err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), sysconfigIPTablesPath)
+}
 
 func (s *Service) detectBackend(ctx context.Context) backendState {
 	states := make([]backendState, 0, 3)
@@ -54,15 +111,18 @@ func (s *Service) detectBackend(ctx context.Context) backendState {
 		states = append(states, state)
 	}
 	if _, err := s.runner.LookPath("iptables"); err == nil {
-		_, persistentErr := s.runner.LookPath("netfilter-persistent")
+		persistence := iptablesPersistence(s.runner)
 		state := backendState{
 			Name: BackendIPTables, Installed: true, Enabled: true,
-			Persistent: persistentErr == nil, CanToggle: false,
+			Persistent: persistence != "", CanToggle: false,
 		}
-		if !state.Persistent {
-			state.Warning = "iptables 缺少 netfilter-persistent，已禁止修改以避免重启后规则丢失"
-		} else {
+		switch persistence {
+		case iptablesPersistenceNetfilter:
 			state.Warning = "iptables 支持持久化规则管理，但不支持从面板整体启停"
+		case iptablesPersistenceSysconfig:
+			state.Warning = "iptables 通过 /etc/sysconfig/iptables 持久化（RHEL/CentOS 布局），重启后由 iptables-services 恢复；不支持从面板整体启停"
+		default:
+			state.Warning = "iptables 缺少 netfilter-persistent 且没有 /etc/sysconfig/iptables 布局，已禁止修改以避免重启后规则丢失"
 		}
 		states = append(states, state)
 	}
@@ -92,8 +152,8 @@ func (s *Service) ruleOperations(rule *models.IptablesRule) ([]commandOperation,
 	case BackendFirewalld:
 		return firewalldRuleOperations(rule, "firewall-cmd", true), nil
 	case BackendIPTables:
-		if _, err := s.runner.LookPath("netfilter-persistent"); err != nil {
-			return nil, fmt.Errorf("%w: iptables 需要安装 netfilter-persistent 后才能由面板管理", ErrUnsupported)
+		if iptablesPersistence(s.runner) == "" {
+			return nil, fmt.Errorf("%w: iptables 需要 netfilter-persistent（Debian/Ubuntu）或 /etc/sysconfig/iptables 布局（RHEL/CentOS）才能由面板管理", ErrUnsupported)
 		}
 		return iptablesRuleOperations(rule), nil
 	default:
@@ -361,8 +421,15 @@ func (s *Service) persist(ctx context.Context, backend string) error {
 		_, err := s.runner.Run(ctx, "firewall-offline-cmd", "--check-config")
 		return err
 	case BackendIPTables:
-		_, err := s.runner.Run(ctx, "netfilter-persistent", "save")
-		return err
+		switch iptablesPersistence(s.runner) {
+		case iptablesPersistenceNetfilter:
+			_, err := s.runner.Run(ctx, iptablesPersistenceNetfilter, "save")
+			return err
+		case iptablesPersistenceSysconfig:
+			return saveIPTablesSysconfig(ctx, s.runner)
+		default:
+			return fmt.Errorf("%w: iptables 缺少可用的持久化方式", ErrUnsupported)
+		}
 	default:
 		return nil
 	}

@@ -52,6 +52,8 @@ func lockStorageMutation(id int64) func() {
 
 var managedLocalMySQLUsernamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
+const managedLocalRedisRemark = "本机 Redis（面板自动管理）"
+
 // IsConnectionError identifies connection failures from both the explicit
 // connection-test wrapper and storage operations that connect directly.
 func IsConnectionError(err error) bool {
@@ -111,13 +113,24 @@ func AddContext(ctx context.Context, param *input.AddParam) error {
 		ctx = context.Background()
 	}
 	normalizeConnectionParam(param)
+	database := app.DB().WithContext(ctx)
 	s := &models.Storage{}
-	tx := app.DB().WithContext(ctx).Where("addr = ? and port = ? and type = ?", param.Addr, param.Port, param.Type).First(s)
+	tx := database.Where("addr = ? and port = ? and type = ?", param.Addr, param.Port, param.Type).First(s)
 	if tx.Error != nil && !errors.Is(tx.Error, gorm.ErrRecordNotFound) {
 		return tx.Error
 	}
+	duplicate := fmt.Errorf("%w: %s:%s 已存在", ErrConnectionAlreadyExists, param.Addr, param.Port)
 	if s.ID > 0 {
-		return fmt.Errorf("%w: %s:%s 已存在", ErrConnectionAlreadyExists, param.Addr, param.Port)
+		if s.Type != "redis" {
+			return duplicate
+		}
+		var inactive int64
+		if err := inactiveManagedRedisConnections(database).Where("id = ?", s.ID).Count(&inactive).Error; err != nil {
+			return err
+		}
+		if inactive == 0 {
+			return duplicate
+		}
 	}
 	m := &models.Storage{
 		Addr:     param.Addr,
@@ -138,8 +151,35 @@ func AddContext(ctx context.Context, param *input.AddParam) error {
 		return err
 	}
 	m.Password = encrypted
-	tx = app.DB().WithContext(ctx).Create(m)
-	return tx.Error
+	if s.ID == 0 {
+		return database.Create(m).Error
+	}
+	// Replace an inactive registration only after the explicitly added connection works.
+	return database.Transaction(func(tx *gorm.DB) error {
+		removed := inactiveManagedRedisConnections(tx).Where("id = ? AND addr = ? AND port = ?", s.ID, s.Addr, s.Port).Delete(&models.Storage{})
+		if removed.Error != nil {
+			return removed.Error
+		}
+		if removed.RowsAffected == 0 {
+			return duplicate
+		}
+		return tx.Create(m).Error
+	})
+}
+
+func inactiveManagedRedisConnections(database *gorm.DB) *gorm.DB {
+	installed := installedStorageSoftwareQuery(database.Session(&gorm.Session{NewDB: true}), []string{"redis"}).Select("1")
+	// Match only the original and the rebuild-generated labels on loopback.
+	// A stopped component is still registered as installed by the lifecycle task.
+	return database.Model(&models.Storage{}).
+		Where("type = ? AND addr IN ? AND remark IN ?", "redis", []string{"127.0.0.1", "localhost", "::1"},
+			[]string{managedLocalRedisRemark, "本机 redis（面板自动管理）"}).
+		Where("NOT EXISTS (?)", installed)
+}
+
+func visibleStorageConnections(database *gorm.DB) *gorm.DB {
+	inactive := inactiveManagedRedisConnections(database.Session(&gorm.Session{NewDB: true})).Select("id")
+	return database.Where("id NOT IN (?)", inactive)
 }
 
 func List(ty string) ([]output.StorageConnection, error) {
@@ -147,6 +187,9 @@ func List(ty string) ([]output.StorageConnection, error) {
 	tx := app.DB()
 	if ty != "" && ty != "all" {
 		tx = tx.Where("type = ?", ty)
+	}
+	if ty == "redis" || ty == "all" || ty == "" {
+		tx = visibleStorageConnections(tx)
 	}
 	tx = tx.Find(&list)
 	if tx.Error != nil && !errors.Is(tx.Error, gorm.ErrRecordNotFound) {
@@ -456,11 +499,14 @@ func CheckStorage() (bool, bool) {
 
 func installedStorageSoftware(database *gorm.DB, keys []string) (bool, error) {
 	var installed int64
-	err := database.Model(&models.Software{}).
-		Where("installed = ?", true).
-		Where("LOWER(`key`) IN ? OR LOWER(`component`) IN ?", keys, keys).
-		Count(&installed).Error
+	err := installedStorageSoftwareQuery(database, keys).Count(&installed).Error
 	return installed > 0, err
+}
+
+func installedStorageSoftwareQuery(database *gorm.DB, keys []string) *gorm.DB {
+	return database.Model(&models.Software{}).
+		Where("installed = ?", true).
+		Where("LOWER(`key`) IN ? OR LOWER(`component`) IN ?", keys, keys)
 }
 
 func storageEnvironmentStatus(
@@ -473,7 +519,11 @@ func storageEnvironmentStatus(
 		State:     "unavailable",
 	}
 	var connections []models.Storage
-	if err := database.Where("type = ?", typeName).Find(&connections).Error; err != nil {
+	query := database.Where("type = ?", typeName)
+	if typeName == "redis" {
+		query = visibleStorageConnections(query)
+	}
+	if err := query.Find(&connections).Error; err != nil {
 		return StorageEnvironmentStatus{}, err
 	}
 	status.ConnectionCount = len(connections)
@@ -817,7 +867,7 @@ func EnsureManagedLocalRedisConnection(port, username, password string) error {
 				"port":        candidate.Port,
 				"root":        candidate.Root,
 				"password":    encrypted,
-				"remark":      "本机 Redis（面板自动管理）",
+				"remark":      managedLocalRedisRemark,
 				"type":        candidate.Type,
 				"update_time": time.Now(),
 			})
@@ -863,7 +913,7 @@ func EnsureManagedLocalRedisConnection(port, username, password string) error {
 				"port":        candidate.Port,
 				"root":        candidate.Root,
 				"password":    encrypted,
-				"remark":      "本机 Redis（面板自动管理）",
+				"remark":      managedLocalRedisRemark,
 				"type":        candidate.Type,
 				"update_time": time.Now(),
 			})
@@ -883,7 +933,7 @@ func EnsureManagedLocalRedisConnection(port, username, password string) error {
 		Port:     port,
 		Root:     username,
 		Password: password,
-		Remark:   "本机 Redis（面板自动管理）",
+		Remark:   managedLocalRedisRemark,
 		Type:     "redis",
 	}
 	if err := testStorageConnection(candidate); err != nil {
@@ -1046,7 +1096,7 @@ func loadStorage(id int64) (*models.Storage, error) {
 		return nil, ErrConnectionNotFound
 	}
 	var storage models.Storage
-	if err := app.DB().First(&storage, id).Error; err != nil {
+	if err := visibleStorageConnections(app.DB()).First(&storage, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrConnectionNotFound
 		}
