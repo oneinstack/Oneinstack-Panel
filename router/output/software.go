@@ -105,6 +105,7 @@ type SoftParam struct {
 	Required             string `json:"required"`
 	Types                string `json:"type"`
 	Default              string `json:"default,omitempty"`
+	Placeholder          string `json:"placeholder,omitempty"`
 	CredentialConfigured bool   `json:"credentialConfigured,omitempty"`
 }
 
@@ -113,12 +114,13 @@ type SoftParam struct {
 // shape so older Panel clients remain compatible.
 func (p *SoftParam) UnmarshalJSON(data []byte) error {
 	var decoded struct {
-		Key      string          `json:"key"`
-		Value    string          `json:"name"`
-		Rule     string          `json:"rule"`
-		Required json.RawMessage `json:"required"`
-		Types    string          `json:"type"`
-		Default  string          `json:"default"`
+		Key         string          `json:"key"`
+		Value       string          `json:"name"`
+		Rule        string          `json:"rule"`
+		Required    json.RawMessage `json:"required"`
+		Types       string          `json:"type"`
+		Default     string          `json:"default"`
+		Placeholder string          `json:"placeholder"`
 	}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
@@ -137,6 +139,7 @@ func (p *SoftParam) UnmarshalJSON(data []byte) error {
 	*p = SoftParam{
 		Key: decoded.Key, Value: decoded.Value, Rule: decoded.Rule,
 		Required: required, Types: decoded.Types, Default: decoded.Default,
+		Placeholder: decoded.Placeholder,
 	}
 	return nil
 }

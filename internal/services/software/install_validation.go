@@ -37,6 +37,16 @@ type InstallParameterError struct {
 	resourceMessageEN string
 }
 
+const (
+	mongoDBPasswordRequiredMessage    = "请填写 MongoDB 管理员密码"
+	mongoDBPasswordLengthMessage      = "MongoDB 管理员密码必须为 12–128 字节"
+	mongoDBPasswordContentMessage     = "MongoDB 管理员密码不能包含换行、回车或 NUL 字符"
+	openSearchPasswordRequiredMessage = "请填写 OpenSearch 初始管理员密码"
+	openSearchPasswordLengthMessage   = "OpenSearch 管理员密码必须为 12–128 位"
+	openSearchPasswordContentMessage  = "OpenSearch 管理员密码仅允许英文字母、数字及 _ @ % + = : , . ! # ? -"
+	openSearchPasswordStrengthMessage = "OpenSearch 管理员密码必须同时包含大写字母、小写字母、数字和允许的符号"
+)
+
 func (e *InstallParameterError) Error() string {
 	if e == nil {
 		return "software installation parameters are invalid"
@@ -118,8 +128,9 @@ func (e *InstallParameterError) InstallationMessage() string {
 		return "Redis 密码仅允许英文字母、数字及 _ @ % + = : , . ! # ? -，请勿使用空格、引号、反斜杠或其他符号"
 	case "Redis password is required for a non-default user":
 		return "使用非 default 的 Redis 登录用户时必须设置密码"
-	case "OpenSearch 版本必须选择 Center 发布的精确版本 3.7.0",
-		"OpenSearch 管理员密码必须为 12-128 个字符，并同时包含大写字母、小写字母、数字和符号":
+	case mongoDBPasswordRequiredMessage, mongoDBPasswordLengthMessage, mongoDBPasswordContentMessage,
+		openSearchPasswordRequiredMessage, openSearchPasswordLengthMessage, openSearchPasswordContentMessage, openSearchPasswordStrengthMessage,
+		"OpenSearch 版本必须选择 Center 发布的精确版本 3.7.0":
 		return message
 	case "Adminer 版本必须选择 Center 发布的精确版本 6.1.0":
 		return message
@@ -254,6 +265,22 @@ func (e *InstallParameterError) InstallationMessageForLocale(locale string) stri
 			return "Redis password may contain only English letters, digits and _ @ % + = : , . ! # ? -. Spaces, quotes, backslashes and other symbols are not supported."
 		case "Redis password is required for a non-default user":
 			return "A password is required when the Redis login user is not default."
+		case mongoDBPasswordRequiredMessage:
+			return "Enter the MongoDB admin password."
+		case mongoDBPasswordLengthMessage:
+			return "The MongoDB admin password must be 12–128 bytes."
+		case mongoDBPasswordContentMessage:
+			return "The MongoDB admin password cannot contain line breaks, carriage returns, or NUL characters."
+		case openSearchPasswordRequiredMessage:
+			return "Enter the initial OpenSearch admin password."
+		case openSearchPasswordLengthMessage:
+			return "The OpenSearch admin password must be 12–128 characters."
+		case openSearchPasswordContentMessage:
+			return "The OpenSearch admin password may contain only English letters, digits, and _ @ % + = : , . ! # ? -."
+		case openSearchPasswordStrengthMessage:
+			return "The OpenSearch admin password must include an uppercase letter, a lowercase letter, a digit, and an allowed symbol."
+		case "数据库密码必须为 12-128 个字符，仅允许字母、数字及 _ @ % + = : , . ! # ? -":
+			return "The database password must be 12–128 characters and may contain only English letters, digits, and _ @ % + = : , . ! # ? -."
 		case "PHPMA_PHP_MISSING":
 			return "PHP is not installed. Install PHP before installing or upgrading phpMyAdmin."
 		case "PHPMA_PHP_RUNTIME_UNAVAILABLE":
@@ -731,8 +758,14 @@ func validateMongoDBInstallParams(params *input.InstallParams) error {
 	if params.Version != "8.0.17" && params.Version != "8.0.32" && params.Version != "8.0.38" && params.Version != "9.0.8" {
 		return &InstallParameterError{Field: "version", Message: "MongoDB 安全安装版本必须是 8.0.38 或 9.0.8"}
 	}
-	if len(params.Pwd) < 12 || len(params.Pwd) > 128 || strings.ContainsAny(params.Pwd, "\x00\r\n") {
-		return &InstallParameterError{Field: "mongodb-admin-password", Message: "MongoDB 管理员密码必须为 12-128 个字符且不能包含换行"}
+	if params.Pwd == "" {
+		return &InstallParameterError{Field: "mongodb-admin-password", Message: mongoDBPasswordRequiredMessage}
+	}
+	if len(params.Pwd) < 12 || len(params.Pwd) > 128 {
+		return &InstallParameterError{Field: "mongodb-admin-password", Message: mongoDBPasswordLengthMessage}
+	}
+	if strings.ContainsAny(params.Pwd, "\x00\r\n") {
+		return &InstallParameterError{Field: "mongodb-admin-password", Message: mongoDBPasswordContentMessage}
 	}
 	username := strings.TrimSpace(params.Username)
 	if username == "" {
@@ -771,12 +804,20 @@ func validateOpenSearchInstallParams(params *input.InstallParams) error {
 	if password == "" {
 		password = installParameterValue(params.Parameters, "opensearch-initial-admin-password")
 	}
-	if !managedOpenSearchPasswordPattern.MatchString(password) ||
-		!uppercasePasswordPattern.MatchString(password) ||
+	if password == "" {
+		return &InstallParameterError{Field: "opensearch-initial-admin-password", Message: openSearchPasswordRequiredMessage}
+	}
+	if len(password) < 12 || len(password) > 128 {
+		return &InstallParameterError{Field: "opensearch-initial-admin-password", Message: openSearchPasswordLengthMessage}
+	}
+	if !managedOpenSearchPasswordPattern.MatchString(password) {
+		return &InstallParameterError{Field: "opensearch-initial-admin-password", Message: openSearchPasswordContentMessage}
+	}
+	if !uppercasePasswordPattern.MatchString(password) ||
 		!lowercasePasswordPattern.MatchString(password) ||
 		!numericPasswordPattern.MatchString(password) ||
 		!symbolPasswordPattern.MatchString(password) {
-		return &InstallParameterError{Field: "opensearch-initial-admin-password", Message: "OpenSearch 管理员密码必须为 12-128 个字符，并同时包含大写字母、小写字母、数字和符号"}
+		return &InstallParameterError{Field: "opensearch-initial-admin-password", Message: openSearchPasswordStrengthMessage}
 	}
 	return nil
 }

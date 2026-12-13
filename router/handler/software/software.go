@@ -255,6 +255,7 @@ func handleInstallationParameterError(c *gin.Context, err error) bool {
 	}
 	appErr := core.NewError(core.ErrInvalidParameter, message)
 	appErr.StableCode = parameterErr.PhpMyAdminWebRouteCode()
+	appErr.Field = strings.TrimSpace(parameterErr.Field)
 	core.HandleSimpleError(c, appErr)
 	return true
 }

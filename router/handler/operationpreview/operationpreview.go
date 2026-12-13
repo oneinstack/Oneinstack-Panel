@@ -1522,6 +1522,9 @@ func Execute(c *gin.Context) {
 	}
 	result, err := executeOperation(c.Request.Context(), operation, payload, userID, auditservice.RemoteIP(c.Request), resourceVersion)
 	if err != nil {
+		if operation == "software.install" && handleSoftwareInstallParameterError(c, err) {
+			return
+		}
 		writeExecutionError(c, err)
 		return
 	}
