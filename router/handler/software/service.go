@@ -38,6 +38,7 @@ type componentServiceStatus struct {
 	Installed         bool      `json:"installed"`
 	RecordedVersion   string    `json:"recordedVersion,omitempty"`
 	RuntimeVersion    string    `json:"runtimeVersion,omitempty"`
+	RuntimeComponent  string    `json:"runtimeComponent,omitempty"`
 	VersionState      string    `json:"versionState"`
 	State             string    `json:"state"`
 	LoadState         string    `json:"loadState,omitempty"`
@@ -855,6 +856,10 @@ func componentServiceStatusesFor(
 				probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 				defer cancel()
 				probe, found, err := softwareService.InspectHostService(probeCtx, status.ComponentServiceDefinition)
+				if markNginxTengineConflict(&status, probe) {
+					result[index] = status
+					return
+				}
 				if err != nil {
 					status.State = "unknown"
 					status.ProbeErrorCode, status.ProbeError = softwareService.ClassifyServiceProbeError(err)
@@ -867,6 +872,7 @@ func componentServiceStatusesFor(
 					status.State = serviceState(probe.ActiveState)
 					status.BinaryPath = probe.BinaryPath
 					status.RuntimeVersion = probe.RuntimeVersion
+					status.RuntimeComponent = probe.RuntimeComponent
 					status.PackageSource = "external"
 					status.RuntimeOwnership = "external"
 					status.AvailableActions = []string{}
@@ -893,6 +899,13 @@ func componentServiceStatusesFor(
 			defer probes.Done()
 			probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
+			if definition.Component == "nginx" {
+				host, _, _ := softwareService.InspectHostService(probeCtx, definition)
+				if markNginxTengineConflict(&status, host) {
+					result[index] = status
+					return
+				}
+			}
 			// A UI status read must describe the current host, not depend on a
 			// Center request completing successfully. The local probe also keeps
 			// Debian/offline hosts from changing state after a refresh.
@@ -943,6 +956,7 @@ func componentServiceStatusesFor(
 					probeErr = errors.New("受管 Web 服务 unit 不存在，不能仅依据数据库记录认定已安装")
 				default:
 					probe.BinaryPath, probe.RuntimeVersion = actual.BinaryPath, actual.RuntimeVersion
+					probe.RuntimeComponent = actual.RuntimeComponent
 					probe.ServiceName = actual.ServiceName
 					probe.LoadState, probe.ActiveState = actual.LoadState, actual.ActiveState
 					probe.SubState, probe.UnitFileState = actual.SubState, actual.UnitFileState
@@ -969,6 +983,7 @@ func componentServiceStatusesFor(
 						status.ActiveState = host.ActiveState
 						status.SubState = host.SubState
 						status.UnitFileState = host.UnitFileState
+						status.RuntimeVersion, status.RuntimeComponent = host.RuntimeVersion, host.RuntimeComponent
 					}
 				}
 				for _, runtime := range runtimes {
@@ -976,6 +991,7 @@ func componentServiceStatusesFor(
 						status.Installed = true
 						status.State = "running"
 						status.RuntimeVersion = runtime.Version
+						status.RuntimeComponent = runtime.Component
 						status.BinaryPath = runtime.BinaryPath
 						status.RuntimeOwnership = "external"
 						if !found || hostErr != nil || host.BinaryPath != runtime.BinaryPath {
@@ -1013,6 +1029,7 @@ func componentServiceStatusesFor(
 				return
 			}
 			status.RuntimeVersion = probe.RuntimeVersion
+			status.RuntimeComponent = probe.RuntimeComponent
 			status.ServiceName = probe.ServiceName
 			switch {
 			case status.RuntimeVersion == "" || status.RecordedVersion == "":
@@ -1093,12 +1110,36 @@ func componentServiceStatusesFor(
 	return result, nil
 }
 
+func markNginxTengineConflict(status *componentServiceStatus, runtime softwareService.ComponentServiceProbe) bool {
+	if status.Component != "nginx" || runtime.RuntimeComponent != "tengine" {
+		return false
+	}
+	status.RuntimeComponent, status.RuntimeVersion = runtime.RuntimeComponent, runtime.RuntimeVersion
+	status.RuntimeOwnership, status.PackageSource = "external", "external"
+	status.BinaryPath = runtime.BinaryPath
+	status.ManagedRecordMismatch = status.RecordedVersion != ""
+	status.Installed, status.ManagedInstalled = false, false
+	status.State = "unknown"
+	if status.ManagedRecordMismatch {
+		status.VersionState = "drifted"
+	}
+	status.AvailableActions = []string{}
+	status.CanConfigure, status.CanReload, status.SwitchAvailable = false, false, false
+	status.ProtectionWarning = "检测到 Tengine 正在使用原 Nginx 服务的运行路径，请核对安装目录；现有服务受保护"
+	return true
+}
+
 func installedComponentService(
 	definition softwareService.ComponentServiceDefinition,
 	rows []models.Software,
 	byKey map[string]models.Software,
 	activeOwner string,
 ) (models.Software, bool) {
+	legacyOwner := activeOwner
+	if legacyOwner == "tengine" {
+		// A historical, untyped webserver row cannot establish Tengine ownership.
+		legacyOwner = "nginx"
+	}
 	// The aggregate PHP card describes the adopted runtime when one still
 	// exists. A request for an exact version has already filtered rows.
 	if definition.Component == "php" {
@@ -1113,8 +1154,8 @@ func installedComponentService(
 		component := strings.ToLower(strings.TrimSpace(row.Component))
 		if legacyWebServerRecord(row) &&
 			definition.RuntimeGroup == "web-server" &&
-			activeOwner != "" &&
-			activeOwner != strings.ToLower(strings.TrimSpace(definition.Component)) {
+			legacyOwner != "" &&
+			legacyOwner != strings.ToLower(strings.TrimSpace(definition.Component)) {
 			continue
 		}
 		canonicalComponent := component
@@ -1128,7 +1169,7 @@ func installedComponentService(
 		}
 	}
 	if definition.RuntimeGroup == "web-server" &&
-		activeOwner == strings.ToLower(strings.TrimSpace(definition.Component)) {
+		legacyOwner == strings.ToLower(strings.TrimSpace(definition.Component)) {
 		for _, row := range rows {
 			if legacyWebServerRecord(row) {
 				return row, true
@@ -1138,8 +1179,8 @@ func installedComponentService(
 	if installed, exists := byKey[definition.SoftwareKey]; exists {
 		if legacyWebServerRecord(installed) &&
 			definition.RuntimeGroup == "web-server" &&
-			activeOwner != "" &&
-			activeOwner != strings.ToLower(strings.TrimSpace(definition.Component)) {
+			legacyOwner != "" &&
+			legacyOwner != strings.ToLower(strings.TrimSpace(definition.Component)) {
 			return models.Software{}, false
 		}
 		component := strings.ToLower(strings.TrimSpace(installed.Component))

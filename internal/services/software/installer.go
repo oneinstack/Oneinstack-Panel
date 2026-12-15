@@ -184,6 +184,12 @@ func (installer *Installer) InstallTask(
 	}
 	reportPackageResolution(observer, scriptInfo)
 	installer.setScriptParams(scriptInfo, params)
+	if params.WebSwitchStandby {
+		if actionName != "install" || !SupportsWebSwitchStandby(params.ResolvedPackage) {
+			return "", errors.New("WEB_SWITCH_PACKAGE_UNAVAILABLE: 目标组件缺少已确认的待机制品")
+		}
+		scriptInfo.Params["ONEINSTACK_WEB_SWITCH_STANDBY"] = "true"
+	}
 	if params.MigrateExistingNginx {
 		scriptInfo.Params["ONEINSTACK_NGINX_MIGRATION"] = "true"
 	}

@@ -726,8 +726,7 @@ func (service *Service) PrepareCreate(param *models.Website) (*models.Website, e
 }
 
 // RestoreSnapshot creates or updates a site through the normal validated
-// renderer. Raw archived Nginx text is retained for audit/integrity purposes
-// but is never installed directly.
+// renderer when the backup has no reusable configuration for its Web engine.
 func (service *Service) RestoreSnapshot(ctx context.Context, snapshot *models.Website) error {
 	if snapshot == nil || snapshot.ID <= 0 {
 		return errors.New("website snapshot is invalid")
@@ -998,18 +997,32 @@ type websiteConfigurationSnapshot struct {
 	settings *WebsiteSettings
 }
 
+// CanRestoreArchivedNginxConfiguration reports whether a verified backup
+// includes a vhost for the active Nginx-family engine.
+func (service *Service) CanRestoreArchivedNginxConfiguration(snapshot *models.Website, content string) bool {
+	if service == nil || service.Publisher == nil || snapshot == nil || !snapshot.Enabled || strings.TrimSpace(content) == "" {
+		return false
+	}
+	engine, err := normalizeWebsiteEngine(service.Publisher.Engine)
+	if err != nil || !nginxCompatible(engine) {
+		return false
+	}
+	restore := websiteConfigurationSnapshot{content: content}
+	return restore.checkEngine(snapshot, engine) == nil
+}
+
 // RestoreConfigurationSnapshot publishes the original bytes from a verified
-// local backup of a rootless proxy. The normal publisher validates
-// and reloads the candidate and rolls back if the website/settings write fails.
+// local backup. The publisher validates and reloads before the website and
+// settings transaction commits.
 func (service *Service) RestoreConfigurationSnapshot(ctx context.Context, snapshot *models.Website, settings *WebsiteSettings, content string) error {
-	if !isProxyWebsite(snapshot) || snapshot.ID <= 0 || strings.TrimSpace(snapshot.RootDir) != "" || strings.TrimSpace(content) == "" {
-		return errors.New("配置快照缺少反向代理站点的有效配置")
+	if snapshot == nil || snapshot.ID <= 0 || strings.TrimSpace(content) == "" {
+		return errors.New("配置快照缺少站点的有效配置")
 	}
 	copy := *snapshot
 	restore := &websiteConfigurationSnapshot{content: content, settings: settings}
 	_, err := service.Get(copy.ID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return service.add(ctx, &copy, false, restore)
+		return service.add(ctx, &copy, true, restore)
 	}
 	if err != nil {
 		return err
@@ -1059,8 +1072,8 @@ func (service *Service) update(ctx context.Context, param *models.Website, resto
 		return err
 	}
 	if restore != nil {
-		if !existing.Enabled || !isProxyWebsite(&existing) || strings.TrimSpace(existing.RootDir) != "" {
-			return errors.New("配置快照只能恢复到已启用且没有本地根目录的反向代理站点")
+		if !existing.Enabled {
+			return errors.New("配置快照只能发布到已启用的站点")
 		}
 		if param.Name != existing.Name {
 			return errors.New("配置快照的站点名称已变化")

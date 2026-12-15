@@ -1000,6 +1000,8 @@ type Publisher struct {
 	requireMissingConfig bool
 	repairManagedLayout  bool
 	layoutLockHeld       bool
+	activatePrepared     func(context.Context) error
+	ensureManagedInclude bool
 }
 
 type configSnapshot struct {
@@ -1167,7 +1169,8 @@ func (publication *Publication) reorderManagedInclude() error {
 	if err != nil || !snapshot.exists {
 		return err
 	}
-	updated, err := reorderManagedNginxInclude(string(snapshot.data), filepath.ToSlash(filepath.Clean(p.ConfigDir))+"/*.conf")
+	include := filepath.ToSlash(filepath.Clean(p.ConfigDir)) + "/*.conf"
+	updated, err := layoutManagedNginxInclude(string(snapshot.data), include, p.ensureManagedInclude)
 	if err != nil || updated == string(snapshot.data) {
 		return err
 	}
@@ -1177,6 +1180,18 @@ func (publication *Publication) reorderManagedInclude() error {
 		return err
 	}
 	return applyConfigFileMetadata(p.MainConfigPath, snapshot)
+}
+
+func layoutManagedNginxInclude(content, include string, ensure bool) (string, error) {
+	updated, err := reorderManagedNginxInclude(content, include)
+	if err != nil || !ensure {
+		return updated, err
+	}
+	_, start, _, err := managedNginxLayout(updated, include)
+	if err == nil && start < 0 {
+		return appendManagedNginxInclude(updated, include)
+	}
+	return updated, err
 }
 
 func publicationWritesConfig(changes map[string]*string) bool {
@@ -1274,6 +1289,9 @@ func (publication *Publication) restore(ctx context.Context) error {
 	}
 	if err := publication.publisher.runEngine(ctx, "validate"); err != nil {
 		return fmt.Errorf("restored Web server config validation failed: %w", err)
+	}
+	if publication.publisher.activatePrepared != nil {
+		return nil
 	}
 	if err := publication.publisher.runEngine(ctx, "reload"); err != nil {
 		return fmt.Errorf("reload restored Web server config: %w", err)
@@ -1645,6 +1663,9 @@ func reloadNginxPublisher(ctx context.Context, publisher *Publisher) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if publisher.activatePrepared != nil {
+		return publisher.activatePrepared(ctx)
 	}
 	// Use the running master's PID even for legacy or externally started Nginx.
 	// A systemd unit's state alone cannot prove that the configuration is live.

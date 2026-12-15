@@ -141,6 +141,18 @@ func (err runtimeActionError) ErrorCode() string {
 // Cross-syntax conversion accepts only a complete reproducible Panel template;
 // handwritten configuration and adopted sites require explicit manual migration.
 func (service *Service) MigrateManagedWebsites(ctx context.Context) (int, error) {
+	return service.migrateManagedWebsites(ctx, nil)
+}
+
+type webMigrationCutover struct {
+	taskID     string
+	check      func(context.Context) error
+	activate   func(context.Context) error
+	verify     func(context.Context) error
+	checkpoint func(string, []models.Website) error
+}
+
+func (service *Service) migrateManagedWebsites(ctx context.Context, cutover *webMigrationCutover) (int, error) {
 	if err := service.validate(); err != nil {
 		return 0, err
 	}
@@ -160,6 +172,11 @@ func (service *Service) MigrateManagedWebsites(ctx context.Context) (int, error)
 	}
 	webServerConfigMu.Lock()
 	defer webServerConfigMu.Unlock()
+	if cutover != nil {
+		if err := cutover.check(ctx); err != nil {
+			return 0, err
+		}
+	}
 	var sites []models.Website
 	if err := service.DB.Where("(origin <> ? OR origin IS NULL) AND engine IN ? AND engine <> ?",
 		legacyoneinstack.Origin, []string{"nginx", "openresty", "tengine", "apache", "caddy"}, engine).Find(&sites).Error; err != nil {
@@ -170,7 +187,26 @@ func (service *Service) MigrateManagedWebsites(ctx context.Context) (int, error)
 		if err != nil {
 			return 0, err
 		}
+		if cutover != nil {
+			if err := service.Publisher.runEngine(ctx, "validate"); err != nil {
+				return 0, err
+			}
+			if err := cutover.checkpoint(backup, nil); err != nil {
+				return 0, err
+			}
+			if err := cutover.activate(ctx); err != nil {
+				return 0, err
+			}
+			if err := cutover.verify(ctx); err != nil {
+				return 0, err
+			}
+		}
 		_, err = service.refreshOwnedLogRotation(ctx, backup)
+		if err == nil && cutover != nil {
+			if err := os.WriteFile(filepath.Join(backup, "committed"), []byte(engine+"\n"), 0600); err != nil {
+				return 0, runtimeActionError("STATE_REPAIR_REQUIRED: Web 引擎已切换，恢复记录写入失败")
+			}
+		}
 		entries, _ := os.ReadDir(backup)
 		if len(entries) == 0 {
 			_ = os.Remove(backup)
@@ -180,7 +216,11 @@ func (service *Service) MigrateManagedWebsites(ctx context.Context) (int, error)
 	locks := make([]models.WebsiteOperationLock, 0, len(sites))
 	if err := service.DB.Transaction(func(tx *gorm.DB) error {
 		for _, site := range sites {
-			lock := models.WebsiteOperationLock{WebsiteID: site.ID, TaskID: uuid.NewString(), AcquiredAt: time.Now().UTC(), HeartbeatAt: time.Now().UTC()}
+			taskID := uuid.NewString()
+			if cutover != nil {
+				taskID = cutover.taskID
+			}
+			lock := models.WebsiteOperationLock{WebsiteID: site.ID, TaskID: taskID, AcquiredAt: time.Now().UTC(), HeartbeatAt: time.Now().UTC()}
 			if err := tx.Create(&lock).Error; err != nil {
 				return fmt.Errorf("%w: website has an active operation", ErrWebsiteConflict)
 			}
@@ -230,6 +270,9 @@ func (service *Service) MigrateManagedWebsites(ctx context.Context) (int, error)
 					if err != nil {
 						return 0, err
 					}
+					if cutover != nil {
+						return 0, runtimeActionError("WEB_CONFIG_TARGET_CONFLICT: 第三个引擎目录含同名站点，请先核对配置归属")
+					}
 					if string(old) != string(data) {
 						return 0, runtimeActionError("WEB_CONFIG_TARGET_CONFLICT: another engine contains a different configuration for this website; originals were preserved")
 					}
@@ -246,6 +289,9 @@ func (service *Service) MigrateManagedWebsites(ctx context.Context) (int, error)
 		var target []byte
 		var targetErr error
 		if info, err := os.Lstat(targetPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if cutover != nil {
+				return 0, runtimeActionError("WEB_CONFIG_TARGET_CONFLICT: 切换前需要处理目标目录中的站点符号链接")
+			}
 			link, err := os.Readlink(targetPath)
 			if err != nil {
 				return 0, err
@@ -357,6 +403,11 @@ func (service *Service) MigrateManagedWebsites(ctx context.Context) (int, error)
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
 		return 0, err
 	}
+	if cutover != nil {
+		if err := cutover.checkpoint(backup, sites); err != nil {
+			return 0, err
+		}
+	}
 	parkedLinks := make(map[string]string)
 	restoreLinks := func() error {
 		var result error
@@ -387,6 +438,10 @@ func (service *Service) MigrateManagedWebsites(ctx context.Context) (int, error)
 	// Publish and validate the replacement before retiring any original file.
 	publisher := *service.Publisher
 	publisher.layoutLockHeld = true
+	if cutover != nil {
+		publisher.ensureManagedInclude = true
+		publisher.activatePrepared = cutover.activate
+	}
 	restoreBridgeRuntime := func() error {
 		err := restoreLinks()
 		if err == nil && len(parkedLinks) > 0 {
@@ -429,6 +484,11 @@ func (service *Service) MigrateManagedWebsites(ctx context.Context) (int, error)
 	}
 	if err := publisher.runEngine(ctx, "reload"); err != nil {
 		return 0, rollback(err)
+	}
+	if cutover != nil {
+		if err := cutover.verify(ctx); err != nil {
+			return 0, rollback(err)
+		}
 	}
 	rollbackRotation, err := service.refreshOwnedLogRotation(ctx, backup)
 	if err != nil {

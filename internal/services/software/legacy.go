@@ -16,6 +16,8 @@ import (
 	"oneinstack/router/input"
 )
 
+var errLegacyMetadataUnavailable = errors.New("LEGACY_METADATA_UNAVAILABLE: refresh OneinStack discovery before controlling this external service")
+
 // An exact PHP request belongs to that installed runtime. An adopted default
 // must not shadow another managed slot or lend its service to a missing version.
 func legacyServiceForVersion(component, version string) (*models.Software, error) {
@@ -43,7 +45,7 @@ func inspectLegacyService(ctx context.Context, component, version string) (Compo
 	probe := ComponentServiceProbe{Component: component, ServiceName: row.ServiceName, RecordedVersion: row.InstallVersion, Ownership: "external", PackageSource: legacyoneinstack.Origin, LoadState: "unknown", ActiveState: "unknown", AvailableActions: []string{}}
 	c, err := legacyoneinstack.DecodeComponent(row.LegacyMetadata)
 	if err != nil {
-		return probe, true, errors.New("LEGACY_METADATA_UNAVAILABLE: refresh OneinStack discovery before controlling this external service")
+		return probe, true, errLegacyMetadataUnavailable
 	}
 	probe.Component, probe.ServiceName, probe.BinaryPath = c.ID, c.Service, c.Binary
 	probe.RecordedVersion, probe.RuntimeVersion = c.Version, legacyoneinstack.RuntimeVersion(ctx, c)
@@ -124,7 +126,7 @@ func (installer *Installer) legacyServiceAction(ctx context.Context, component, 
 	}
 	c, err := legacyoneinstack.DecodeComponent(row.LegacyMetadata)
 	if err != nil {
-		return "", true, err
+		return "", true, errLegacyMetadataUnavailable
 	}
 	if strings.TrimSpace(row.ServiceName) == "" || row.ServiceName != c.Service {
 		return "", true, errors.New("EXTERNAL_SERVICE_CONFLICT: service identity has not been verified")

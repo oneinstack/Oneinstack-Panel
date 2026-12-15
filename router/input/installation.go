@@ -26,6 +26,7 @@ type InstallParams struct {
 	TengineMigration     *TengineMigrationSource `json:"-"`
 	IdempotencyKey       string                  `json:"-"`
 	MigrateExistingNginx bool                    `json:"-"`
+	WebSwitchStandby     bool                    `json:"-"`
 	Key                  string                  `json:"key"`      //安装的服务
 	Version              string                  `json:"version"`  //安装的版本
 	Port                 string                  `json:"port"`     //端口

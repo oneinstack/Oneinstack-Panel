@@ -62,6 +62,8 @@ func (service *Service) PrepareRestoreTree(ctx context.Context, site *models.Web
 	})
 }
 
+var ErrWebsiteRuntimeIdentity = errors.New("website Web worker identity unavailable")
+
 // Use the installed component's configuration probe, including its actual
 // runtime identity, rather than Panel's identity or an install-time default.
 func (service *Service) websiteRootOwner(ctx context.Context, siteType string) (*websiteRootOwner, error) {
@@ -78,7 +80,7 @@ func (service *Service) websiteRootOwner(ctx context.Context, siteType string) (
 				return owner, nil
 			}
 		}
-		return nil, fmt.Errorf("读取 Web 运行账号失败，请检查组件运行配置: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrWebsiteRuntimeIdentity, err)
 	}
 	username, groupname := configuration.Values["runUser"], configuration.Values["runGroup"]
 	if configuration.Runtime != nil {
@@ -90,15 +92,15 @@ func (service *Service) websiteRootOwner(ctx context.Context, siteType string) (
 		}
 	}
 	if strings.TrimSpace(username) == "" || strings.TrimSpace(groupname) == "" {
-		return nil, fmt.Errorf("%s 未返回 Web 运行账号或用户组，请检查组件运行配置", server.Name)
+		return nil, fmt.Errorf("%w: %s 未返回 Web 运行账号或用户组", ErrWebsiteRuntimeIdentity, server.Name)
 	}
 	account, err := osuser.Lookup(strings.TrimSpace(username))
 	if err != nil {
-		return nil, fmt.Errorf("查找 Web 运行账号 %s 失败: %w", username, err)
+		return nil, fmt.Errorf("%w: 查找 Web 运行账号 %s 失败: %w", ErrWebsiteRuntimeIdentity, username, err)
 	}
 	group, err := osuser.LookupGroup(strings.TrimSpace(groupname))
 	if err != nil {
-		return nil, fmt.Errorf("查找 Web 运行用户组 %s 失败: %w", groupname, err)
+		return nil, fmt.Errorf("%w: 查找 Web 运行用户组 %s 失败: %w", ErrWebsiteRuntimeIdentity, groupname, err)
 	}
 	uid, err := strconv.ParseUint(account.Uid, 10, 32)
 	if err != nil {

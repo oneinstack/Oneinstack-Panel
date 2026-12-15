@@ -933,6 +933,11 @@ var englishTerms = map[string]string{
 }
 
 var englishErrorTexts = map[string]string{
+	"选择的 Nginx 安装目录已被 Tengine 使用，请选择独立目录。现有 Tengine 文件和服务未被修改。": "Tengine is using the selected Nginx installation directory. Choose a separate directory. Existing Tengine files and services were preserved.",
+	"检测到 Tengine 正在使用原 Nginx 服务的运行路径，请核对安装目录；现有服务受保护":           "Tengine was detected at the original Nginx service path. Check the installation directory. The existing service is protected.",
+	"network 不能为空，请填写网络名称":         "Enter a network name in network.",
+	"network 和 networks 必须指定同一个网络": "network and networks must specify the same single network.",
+
 	"id 与 userId 必须指向同一用户": "id and userId must identify the same user",
 	"id 必须是正整数":            "id must be a positive integer",
 	"只有超级管理员可以重置其他用户的密码":   "Only a super administrator can reset another user's password",

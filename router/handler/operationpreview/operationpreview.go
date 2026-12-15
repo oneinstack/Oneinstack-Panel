@@ -476,6 +476,14 @@ func Preview(c *gin.Context) {
 			return
 		}
 	}
+	if operation == "software.web_switch" {
+		var err error
+		payload, err = prepareWebSwitch(c.Request.Context(), payload)
+		if err != nil {
+			writeExecutionError(c, err)
+			return
+		}
+	}
 	if operation == "software.tengine_migrate" {
 		plan, err := softwareService.PreviewTengineMigration(c.Request.Context())
 		if err != nil {
@@ -1282,6 +1290,9 @@ func handleWebsitePreviewError(c *gin.Context, operation string, err error) bool
 	if !isWebsiteOperation(operation) {
 		return false
 	}
+	if handleWebsiteRuntimeIdentityError(c, err) {
+		return true
+	}
 	switch {
 	case isJSONDecodeError(err):
 		core.HandleError(c, core.NewError(core.ErrInvalidParameter, "网站操作参数格式错误"))
@@ -1357,6 +1368,21 @@ func handleWebsitePreviewError(c *gin.Context, operation string, err error) bool
 	default:
 		return false
 	}
+	return true
+}
+
+func handleWebsiteRuntimeIdentityError(c *gin.Context, err error) bool {
+	if !errors.Is(err, website.ErrWebsiteRuntimeIdentity) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	detail := "无法确认当前 Web 服务的运行账号和用户组。请在软件商店检查 Web 服务的运行配置后重试。"
+	if softwareStableErrorCode(err) == "PACKAGE_UNPUBLISHED" {
+		detail = "本机缺少与当前 Web 服务版本及系统匹配的组件配置包。请检查软件目录和已安装的 Web 服务版本。"
+	}
+	appErr := core.NewErrorWithDetail(core.ErrResourceStateInvalid, "无法确认网站文件的运行账号", detail)
+	appErr.StableCode = "WEBSITE_RUNTIME_IDENTITY_UNAVAILABLE"
+	core.HandleErrorWithStatus(c, http.StatusConflict, appErr)
 	return true
 }
 
@@ -1961,6 +1987,9 @@ func requireOperationPermission(c *gin.Context, operation string) *core.AppError
 	if !supported || !userAccess.HasPermission(permission) {
 		return core.NewError(core.ErrForbidden, "没有执行该操作的权限")
 	}
+	if operation == "software.web_switch" && !userAccess.HasPermission(accessservice.PermissionWebsiteWrite) {
+		return core.NewError(core.ErrForbidden, "切换 Web 引擎需要网站和软件管理权限")
+	}
 	return nil
 }
 
@@ -2408,7 +2437,7 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		if err != nil {
 			return previewservice.Document{}, "", err
 		}
-		runtime, err := service.PreviewCreate(&value)
+		runtime, err := service.PreviewCreate(ctx, &value)
 		if err != nil {
 			return previewservice.Document{}, "", err
 		}
@@ -2564,6 +2593,22 @@ func buildDocument(ctx context.Context, operation string, payload json.RawMessag
 		}
 		document, version := websiteRuntimeDocument(operation, change)
 		return document, version, nil
+	case "software.web_switch":
+		var plan webSwitchPayload
+		if err := json.Unmarshal(payload, &plan); err != nil {
+			return document, "", err
+		}
+		document.Review = previewservice.Review{Required: true, RiskLevel: "high", Reason: fmt.Sprintf("%s → %s，切换监听时网站可能短暂中断", plan.Source, plan.Target)}
+		document.Impact = previewservice.Impact{WriteFiles: true, ModifyDatabase: true, RestartService: true, NetworkRisk: true}
+		document.Target = &previewservice.Target{Component: plan.Target, SoftwareVersion: plan.TargetVersion, Action: "switch"}
+		if plan.Package != nil {
+			document.Target.ComponentPackageVersion = plan.Package.ResolvedVersion
+			document.Target.PackageSHA256 = plan.Package.PackageSHA256
+		}
+		document.Prechecks = []previewservice.Precheck{{Name: fmt.Sprintf("受管网站 %d 个", plan.Sites), Status: "passed"}, {Name: "目标配置、HTTP 与 HTTPS", Status: "deferred"}}
+		document.Actions = []previewservice.Action{{Type: "service", Name: "校验目标配置，交接原监听并复核站点和证书"}}
+		document.Rollback = previewservice.Rollback{Supported: true, Summary: "切换失败时停止目标引擎，恢复原配置、监听和服务"}
+		return document, plan.Revision, nil
 	case "software.nginx_migrate":
 		var plan softwareService.NginxMigrationPlan
 		if err := json.Unmarshal(payload, &plan); err != nil {
@@ -3366,6 +3411,23 @@ func executeOperation(ctx context.Context, operation string, payload json.RawMes
 		}
 		recordWebsiteOperationAudit(snapshot.ID, "succeeded", "网站状态已发布", userID, requestIP)
 		return gin.H{"operation": operation, "resourceId": site.ID, "status": "succeeded", "snapshotId": snapshot.ID}, nil
+	case "software.web_switch":
+		var plan webSwitchPayload
+		if err := json.Unmarshal(payload, &plan); err != nil {
+			return nil, err
+		}
+		if plan.Revision != resourceVersion {
+			return nil, previewservice.ErrRequestChanged
+		}
+		manager, err := software.DefaultTaskManager()
+		if err != nil {
+			return nil, err
+		}
+		task, err := manager.SubmitWebServerSwitch(plan.Target, plan.Revision, plan.TargetVersion, plan.Package, userID)
+		if err != nil {
+			return nil, err
+		}
+		return softwareTaskResult(task), nil
 	case "software.nginx_migrate":
 		var plan softwareService.NginxMigrationPlan
 		if err := json.Unmarshal(payload, &plan); err != nil {
@@ -3821,6 +3883,9 @@ func writeExecutionError(c *gin.Context, err error) {
 	var fieldError *core.AppError
 	if errors.As(err, &fieldError) {
 		core.HandleError(c, fieldError)
+		return
+	}
+	if handleWebsiteRuntimeIdentityError(c, err) {
 		return
 	}
 	if strings.HasPrefix(err.Error(), "NGINX_MIGRATION_UNSUPPORTED: ") {

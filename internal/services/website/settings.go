@@ -219,7 +219,7 @@ func (service *Service) UpdateSettings(
 	if err != nil {
 		return nil, err
 	}
-	if err := validateProxyRunningDirectory(site, settings); err != nil {
+	if err := validateWebsiteRunningDirectory(site, settings); err != nil {
 		return nil, err
 	}
 	if err := protectLegacyTemplate(site); err != nil {
@@ -1295,9 +1295,18 @@ func isProxyWebsite(site *models.Website) bool {
 	return site != nil && strings.EqualFold(strings.TrimSpace(site.Type), "proxy")
 }
 
-func validateProxyRunningDirectory(site *models.Website, settings WebsiteSettings) error {
-	if isProxyWebsite(site) && strings.TrimSpace(settings.RunningDirectory) != "" {
+func validateWebsiteRunningDirectory(site *models.Website, settings WebsiteSettings) error {
+	directory := strings.TrimSpace(settings.RunningDirectory)
+	if directory == "" {
+		return nil
+	}
+	if isProxyWebsite(site) {
 		return &WebsiteSettingsFieldError{Field: "settings.running_directory", Err: errors.New("反向代理站点没有本地网站根目录，请通过 proxy_rules 配置代理目标")}
+	}
+	// The UI also accepts a leading slash for a path relative to the site root.
+	relative := filepath.Clean(strings.TrimLeft(directory, string(filepath.Separator)))
+	if !filepath.IsLocal(relative) {
+		return &WebsiteSettingsFieldError{Field: "settings.running_directory", Err: errors.New("运行目录必须位于网站根目录内")}
 	}
 	return nil
 }

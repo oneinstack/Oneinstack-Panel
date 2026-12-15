@@ -62,6 +62,36 @@ func getTaskManager() (*softwaretask.Manager, error) {
 				logPath string,
 				reporter *softwaretask.Reporter,
 			) error {
+				if request.Operation == "web_switch" {
+					if err := os.WriteFile(logPath, []byte("Web switch: validating source and standby runtimes\n"), 0600); err != nil {
+						return err
+					}
+					target := request.Key
+					if target == "webserver" {
+						target = "nginx"
+					}
+					prepare := func(ctx context.Context, port int) error {
+						if !softwareService.SupportsWebSwitchStandby(request.ResolvedPackage) {
+							return errors.New("WEB_SWITCH_PACKAGE_UNAVAILABLE: 目标组件缺少已确认的待机制品")
+						}
+						_, err := softwareService.NewInstaller().InstallTask(ctx, &input.InstallParams{
+							Key: request.Key, Version: request.Version, Port: strconv.Itoa(port),
+							ExplicitParameters: map[string]bool{"port": true}, ResolvedPackage: request.ResolvedPackage,
+							InstallMode: "center", WebSwitchStandby: true,
+						}, logPath, reporter)
+						return err
+					}
+					err := websiteService.ApplyWebServerSwitch(ctx, request.TaskID, target, request.Revision, prepare, reporter)
+					if logFile, openErr := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0600); openErr == nil {
+						if err == nil {
+							_, _ = fmt.Fprintln(logFile, "Web switch: original listeners, HTTP responses and HTTPS certificate chains verified")
+						} else {
+							_, _ = fmt.Fprintln(logFile, "Web switch: task failed; see task error and rollback status")
+						}
+						_ = logFile.Close()
+					}
+					return err
+				}
 				if request.Operation == "nginx_migrate" {
 					return softwareService.ApplyNginxMigration(ctx, request.Revision, request.Version, request.ResolvedPackage, logPath, reporter)
 				}
@@ -240,7 +270,7 @@ func getTaskManager() (*softwaretask.Manager, error) {
 					// probe after verification and can unnecessarily hold the task
 					// at 96% on otherwise successful installations.
 					reporter.OnRuntimeVersion(params.Version)
-				} else if componentKey == "firewalld" {
+				} else if componentKey == "firewalld" || componentKey == "webserver" || componentKey == "nginx" {
 					runtimeVersionCtx, cancelRuntimeVersionRefresh := context.WithTimeout(ctx, 15*time.Second)
 					runtimeVersion, runtimeErr := installer.RefreshInstalledRuntimeVersion(runtimeVersionCtx, params.Key, params.Version)
 					cancelRuntimeVersionRefresh()
@@ -309,13 +339,24 @@ func getTaskManager() (*softwaretask.Manager, error) {
 			ctx context.Context,
 			task *models.SoftwareTask,
 		) softwaretask.RecoveryInspection {
+			if task.Operation == "web_switch" {
+				status, message := websiteService.RecoverWebServerSwitch(ctx, task.ID)
+				if status != "" {
+					return softwaretask.RecoveryInspection{Status: status, Message: message}
+				}
+			}
 			if task.Operation == "redis_migrate" {
 				status, message := softwareService.RecoverRedisMigration(ctx, db, task.ID)
 				return softwaretask.RecoveryInspection{Status: status, Message: message}
 			}
 			recoveryOperation := task.Operation
-			if recoveryOperation == "nginx_migrate" || recoveryOperation == "tengine_migrate" {
+			switch recoveryOperation {
+			case "nginx_migrate", "tengine_migrate":
 				recoveryOperation = "upgrade"
+			case "web_switch":
+				// Without a cutover checkpoint, the source was never stopped.
+				// Inspect any interrupted first-time standby installation.
+				recoveryOperation = "install"
 			}
 			status, message := softwareService.InspectTaskRecovery(
 				ctx,

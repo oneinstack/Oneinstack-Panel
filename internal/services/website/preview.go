@@ -58,7 +58,7 @@ func (service *Service) withManagedLayoutPreview(runtime WebsiteRuntimePreview) 
 
 // PreviewCreate renders the normalized website create candidate without
 // creating directories, firewall rules, database rows, or Nginx files.
-func (service *Service) PreviewCreate(param *models.Website) (WebsiteRuntimePreview, error) {
+func (service *Service) PreviewCreate(ctx context.Context, param *models.Website) (WebsiteRuntimePreview, error) {
 	// The operation preview receives the already normalized payload produced by
 	// PrepareCreate; allow the same managed absolute path during this second
 	// render while retaining the no-symlink managed-root validation.
@@ -80,6 +80,12 @@ func (service *Service) PreviewCreate(param *models.Website) (WebsiteRuntimePrev
 		return WebsiteRuntimePreview{}, err
 	}
 	if err := service.validateRuntimeCandidate(&prepared.model, path, prepared.config); err != nil {
+		return WebsiteRuntimePreview{}, err
+	}
+	// A file-backed site cannot be created until its Web worker identity can
+	// be resolved. Surface that prerequisite while the user is still reviewing
+	// the operation. Execution checks it again before creating any files.
+	if _, err := service.websiteRootOwner(ctx, prepared.model.Type); err != nil {
 		return WebsiteRuntimePreview{}, err
 	}
 	version, err := service.CreateRevision(prepared.model.Engine)
@@ -305,7 +311,7 @@ func (service *Service) PreviewSettingsUpdate(id int64, settings WebsiteSettings
 	if err != nil {
 		return WebsiteRuntimePreview{}, err
 	}
-	if err := validateProxyRunningDirectory(site, settings); err != nil {
+	if err := validateWebsiteRunningDirectory(site, settings); err != nil {
 		return WebsiteRuntimePreview{}, err
 	}
 	if err := protectLegacyTemplate(site); err != nil {

@@ -233,6 +233,18 @@ func (m *Manager) SubmitTengineMigration(revision, version string, pin *scriptre
 	return m.submit(InstallRequest{Operation: "tengine_migrate", Key: "tengine", Version: version, Revision: revision, ResolvedPackage: pin, InstallMode: "center"}, requestedBy)
 }
 
+func (m *Manager) SubmitWebServerSwitch(target, revision, version string, pin *scriptregistry.PackagePin, requestedBy int64) (*models.SoftwareTask, error) {
+	key := target
+	if target == "nginx" {
+		key = "webserver"
+	}
+	if (target != "nginx" && target != "tengine") || len(revision) != 64 || strings.TrimSpace(version) == "" ||
+		(pin != nil && (pin.Component != target || pin.SoftwareVersion != version || !softwareService.SupportsWebSwitchStandby(pin))) {
+		return nil, errors.New("WEB_SWITCH_UNAVAILABLE: Web 切换需要已确认的目标和运行配置版本")
+	}
+	return m.submit(InstallRequest{Operation: "web_switch", Key: key, Version: version, Revision: revision, ResolvedPackage: pin, InstallMode: "center"}, requestedBy)
+}
+
 func (m *Manager) SubmitRedisMigration(revision, version string, pin *scriptregistry.PackagePin, requestedBy int64) (*models.SoftwareTask, error) {
 	return m.submit(InstallRequest{Operation: "redis_migrate", Key: "redis", Version: version, Revision: revision, ResolvedPackage: pin}, requestedBy)
 }
@@ -494,7 +506,7 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 	if request.Operation == "" {
 		request.Operation = "install"
 	}
-	migration := request.Operation == "redis_migrate" || request.Operation == "nginx_migrate" || request.Operation == "tengine_migrate"
+	migration := request.Operation == "redis_migrate" || request.Operation == "nginx_migrate" || request.Operation == "tengine_migrate" || request.Operation == "web_switch"
 	request.Version = strings.TrimSpace(request.Version)
 	request.Port = strings.TrimSpace(request.Port)
 	request.Username = strings.TrimSpace(request.Username)
@@ -758,6 +770,9 @@ func (m *Manager) submit(request InstallRequest, requestedBy int64) (*models.Sof
 	}
 	if request.Operation == "uninstall" {
 		safeParameterValues["dataPolicy"] = uninstallDataPolicy(request.Parameters)
+	}
+	if request.Operation == "web_switch" {
+		safeParameterValues["revision"] = request.Revision
 	}
 	if request.Operation == "configure" {
 		safeParameterValues["revision"] = request.Revision
@@ -1485,7 +1500,11 @@ func (m *Manager) reconcileInterruptedTasks() error {
 			Message: "未配置组件状态探测器",
 		}
 		if m.inspector != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			timeout := 5 * time.Second
+			if task.Operation == "web_switch" {
+				timeout = 45 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			inspection = m.inspector(ctx, task)
 			cancel()
 		}
@@ -2014,6 +2033,8 @@ func validateConfigurationTaskPayload(revision string, values map[string]string)
 
 func operationLabel(operation string) string {
 	switch operation {
+	case "web_switch":
+		return "切换 Web 引擎"
 	case "adopt":
 		return "接管"
 	case "nginx_migrate":
@@ -2043,6 +2064,8 @@ func operationLabel(operation string) string {
 
 func operationSuccessMessage(operation string) string {
 	switch operation {
+	case "web_switch":
+		return "Web 引擎已切换，站点、HTTPS 证书与原监听已验证"
 	case "adopt":
 		return "OneinStack 环境同步完成，程序、配置和数据保持原位"
 	case "nginx_migrate":
@@ -2190,6 +2213,14 @@ func stableExecutionErrorCode(code string) string {
 
 func safeMessageForErrorCode(code string) string {
 	switch strings.TrimSpace(code) {
+	case "NGINX_TENGINE_DIRECTORY_CONFLICT":
+		return "选择的 Nginx 安装目录已被 Tengine 使用，请选择独立目录。现有 Tengine 文件和服务未被修改。"
+	case "WEB_SWITCH_PACKAGE_UNAVAILABLE":
+		return "Center 暂无适配当前主机且支持待机安装的目标组件包"
+	case "WEB_SWITCH_SERVICE_FAILED":
+		return "Web 服务启停或开机策略变更失败，请查看原引擎的回滚状态"
+	case "WEB_SWITCH_VERIFY_FAILED":
+		return "原监听、站点响应或 HTTPS 证书未通过切换验证，请查看回滚状态"
 	case "WEB_CONFIG_TARGET_CONFLICT":
 		return "目标引擎存在不同配置或迁移源缺失，原配置已保留；请先核对迁移备份和同名配置"
 	case "WEB_CONFIG_MANUAL_MIGRATION_REQUIRED":

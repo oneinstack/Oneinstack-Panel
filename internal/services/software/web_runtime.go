@@ -29,6 +29,8 @@ var webProcessCache struct {
 	err     error
 }
 
+var webVersionLine = regexp.MustCompile(`(?im)^(?:nginx|tengine) version: (nginx|tengine|openresty)/([0-9]+(?:\.[0-9]+)+)`)
+
 // Identify the running executable, never nginx's shared process name. A binary
 // from a user-writable directory must not be executed by this root-side probe.
 func WebRuntimeProcesses(ctx context.Context) ([]WebRuntimeProcess, error) {
@@ -129,26 +131,25 @@ func InspectWebBinary(ctx context.Context, binary string) (WebRuntimeProcess, er
 	}
 	versionCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(versionCtx, real, "-v").CombinedOutput()
+	output, err := exec.CommandContext(versionCtx, real, "-V").CombinedOutput()
 	if err != nil {
 		return WebRuntimeProcess{}, errors.New("无法读取 Web 二进制身份")
 	}
-	text := strings.ToLower(string(output))
-	component := ""
-	switch {
-	case strings.Contains(text, "openresty/"):
-		component = "openresty"
-	case strings.Contains(text, "tengine/"):
-		component = "tengine"
-	case strings.Contains(text, "nginx/"):
-		component = "nginx"
-	}
-	if component == "" {
+	identity := parseWebBinaryVersion(string(output))
+	if identity.Component == "" {
 		return WebRuntimeProcess{}, errors.New("Web 二进制未返回可识别的组件身份")
 	}
-	version := ""
-	if match := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(component) + `/([0-9]+(?:\.[0-9]+)+)`).FindStringSubmatch(string(output)); len(match) == 2 {
-		version = match[1]
+	identity.BinaryPath = real
+	return identity, nil
+}
+
+func parseWebBinaryVersion(output string) WebRuntimeProcess {
+	var identity WebRuntimeProcess
+	for _, match := range webVersionLine.FindAllStringSubmatch(output, -1) {
+		component := strings.ToLower(match[1])
+		if identity.Component == "" || component != "nginx" {
+			identity.Component, identity.Version = component, match[2]
+		}
 	}
-	return WebRuntimeProcess{Component: component, BinaryPath: real, Version: version}, nil
+	return identity
 }

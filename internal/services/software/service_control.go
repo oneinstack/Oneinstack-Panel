@@ -56,6 +56,7 @@ type ComponentServiceProbe struct {
 	SubState         string   `json:"subState"`
 	UnitFileState    string   `json:"unitFileState"`
 	RuntimeVersion   string   `json:"runtimeVersion,omitempty"`
+	RuntimeComponent string   `json:"runtimeComponent,omitempty"`
 	RecordedVersion  string   `json:"recordedVersion,omitempty"`
 	VersionState     string   `json:"versionState,omitempty"`
 	Ownership        string   `json:"ownership,omitempty"`
@@ -383,10 +384,17 @@ func activeServiceUnit(ctx context.Context, definition ComponentServiceDefinitio
 // installations. It never imports an installation or grants management rights.
 func InspectHostService(ctx context.Context, definition ComponentServiceDefinition) (ComponentServiceProbe, bool, error) {
 	var selected ComponentServiceProbe
-	var selectedExec string
-	for _, unit := range serviceUnitCandidates(definition) {
+	var selectedExec, selectedPID string
+	webEngine := definition.Component == "nginx" || definition.Component == "tengine" || definition.Component == "openresty"
+	units := serviceUnitCandidates(definition)
+	if (definition.Component == "nginx" && serviceIdentityName(definition.ServiceName) == "oneinstack-nginx") ||
+		(definition.Component == "tengine" && serviceIdentityName(definition.ServiceName) == "oneinstack-tengine") {
+		// Older installations can run either engine under nginx.service.
+		units = append(units, "nginx.service")
+	}
+	for _, unit := range units {
 		output, err := exec.CommandContext(ctx, "systemctl", "show", unit,
-			"--property=LoadState,ActiveState,SubState,UnitFileState,ExecStart").Output()
+			"--property=LoadState,ActiveState,SubState,UnitFileState,ExecStart,MainPID").Output()
 		if err != nil {
 			if ctx.Err() != nil {
 				return ComponentServiceProbe{}, false, ctx.Err()
@@ -410,9 +418,9 @@ func InspectHostService(ctx context.Context, definition ComponentServiceDefiniti
 			Ownership: "external", PackageSource: "external", AvailableActions: []string{},
 		}
 		if selected.ServiceName == "" || probe.ActiveState == "active" {
-			selected, selectedExec = probe, fields["ExecStart"]
+			selected, selectedExec, selectedPID = probe, fields["ExecStart"], fields["MainPID"]
 		}
-		if probe.ActiveState == "active" {
+		if webEngine || probe.ActiveState == "active" {
 			break
 		}
 	}
@@ -422,15 +430,25 @@ func InspectHostService(ctx context.Context, definition ComponentServiceDefiniti
 	if match := regexp.MustCompile(`(?:^|[ {;])path=([^ ;}]+)`).FindStringSubmatch(selectedExec); len(match) == 2 && filepath.IsAbs(match[1]) {
 		selected.BinaryPath = match[1]
 	}
-	if definition.Component == "nginx" || definition.Component == "openresty" || definition.Component == "tengine" {
+	if webEngine {
+		if pid, err := strconv.Atoi(selectedPID); selected.ActiveState == "active" && err == nil && pid > 1 {
+			binary, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+			if err != nil {
+				return selected, true, errors.New("无法确认运行中 Web 服务的可执行文件")
+			}
+			selected.BinaryPath = binary
+		}
 		identity, err := InspectWebBinary(ctx, selected.BinaryPath)
 		if err != nil {
 			return selected, true, err
 		}
+		selected.BinaryPath, selected.RuntimeVersion, selected.RuntimeComponent = identity.BinaryPath, identity.Version, identity.Component
 		if identity.Component != definition.Component {
+			if definition.Component == "tengine" && selected.ServiceName == "nginx" {
+				return ComponentServiceProbe{}, false, nil
+			}
 			return selected, true, errors.New("unit 的实际 Web 二进制与组件身份不一致")
 		}
-		selected.BinaryPath, selected.RuntimeVersion = identity.BinaryPath, identity.Version
 	}
 	if definition.Component == "redis" {
 		// The unit's executable is authoritative; a catalog or an old managed
@@ -686,6 +704,13 @@ type RuntimeGroupOwner struct {
 // Web engine that owns their ExecStart binary.
 func RuntimeGroupOwnerComponent(ctx context.Context, owner RuntimeGroupOwner) string {
 	if owner.Component != "legacy-web" {
+		return owner.Component
+	}
+	if owner.ServiceName == "nginx" {
+		probe, _, _ := InspectHostService(ctx, ComponentServiceDefinition{Component: "nginx", ServiceName: "nginx"})
+		if probe.RuntimeComponent != "" {
+			return probe.RuntimeComponent
+		}
 		return owner.Component
 	}
 	execStart, err := systemdShowProperty(ctx, owner.ServiceName+".service", "ExecStart")
