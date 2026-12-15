@@ -253,12 +253,12 @@ func Installed(db *gorm.DB, value string) (*models.Software, error) {
 		return nil, nil
 	}
 	var row models.Software
-	// Records created by an older Panel build can carry an empty origin while
-	// the installed layout is still the external OneinStack one. Treat an empty
-	// origin as legacy so lifecycle/website publishing does not fall through to
-	// the managed layout (which ends in a 400 or a succeeded-without-artifacts
-	// create). A row explicitly owned by the catalog never matches.
-	err := db.Where("installed = ? AND (origin = ? OR origin = '') AND (`key` = ? OR component = ?)", true, Origin, value, value).Order("install_time DESC, id DESC").First(&row).Error
+	// Keep older external rows with an empty origin discoverable. A recorded
+	// component package without adoption metadata identifies a managed install.
+	err := db.Where("installed = ? AND (`key` = ? OR component = ?)", true, value, value).
+		Where(`(origin = ? OR (origin = '' AND
+			(TRIM(COALESCE(legacy_metadata, '')) <> '' OR TRIM(COALESCE(installed_package_version, '')) = '')))`, Origin).
+		Order("install_time DESC, id DESC").First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
