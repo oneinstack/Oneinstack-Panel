@@ -1753,7 +1753,7 @@ func normalizeEmail(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	address, err := mail.ParseAddress(value)
 	if err != nil || !strings.EqualFold(address.Address, value) || len(value) > 254 {
-		return "", errors.New("valid ACME account email is required")
+		return "", &RequestValidationError{Field: "email", Message: "请填写有效的 ACME 账户邮箱"}
 	}
 	return strings.ToLower(value), nil
 }

@@ -50,7 +50,7 @@ type Certificate struct {
 	SerialNumber    string     `json:"serialNumber" gorm:"size:128"`
 	Issuer          string     `json:"issuer" gorm:"size:512"`
 	Status          string     `json:"status" gorm:"size:32;not null;index"`
-	AutoRenew       bool       `json:"autoRenew" gorm:"not null;default:true"`
+	AutoRenew       bool       `json:"autoRenew" gorm:"not null"`
 	RenewBeforeDays int        `json:"renewBeforeDays" gorm:"not null;default:30"`
 	ForceHTTPS      bool       `json:"forceHttps" gorm:"column:force_https;not null;default:false"`
 	NotBefore       time.Time  `json:"notBefore"`
@@ -139,7 +139,7 @@ type CertificateTask struct {
 	DirectoryURL    string     `json:"-" gorm:"size:1024;not null"`
 	ChallengeType   string     `json:"challengeType,omitempty" gorm:"size:16"`
 	DNSAccountID    string     `json:"dnsAccountId,omitempty" gorm:"size:36;index"`
-	AutoRenew       bool       `json:"autoRenew" gorm:"not null;default:true"`
+	AutoRenew       bool       `json:"autoRenew" gorm:"not null"`
 	RenewBeforeDays int        `json:"renewBeforeDays" gorm:"not null;default:30"`
 	ForceHTTPS      bool       `json:"forceHttps" gorm:"column:force_https;not null;default:false"`
 	Algorithm       string     `json:"algorithm,omitempty" gorm:"size:32"`
