@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"gorm.io/gorm"
 	"io"
 	"os"
 	"os/exec"
@@ -21,6 +20,7 @@ import (
 	"oneinstack/router/input"
 
 	"github.com/shirou/gopsutil/v4/disk"
+	"gorm.io/gorm"
 )
 
 // MySQLDatabaseOperator executes MySQL backups and restores without exposing
@@ -54,9 +54,18 @@ func (o *MySQLDatabaseOperator) Backup(
 	if err != nil {
 		return err
 	}
-	dumpBinary, err := mysqlBinary("mysqldump")
+	dumpBinary, err := mysqlBinary("mysqldump", "mariadb-dump")
 	if err != nil {
 		return err
+	}
+	// MySQL and MariaDB can both install a command named mysqldump.
+	// Check the selected client's options without loading client credentials.
+	help, err := exec.CommandContext(ctx, dumpBinary, "--no-defaults", "--help").Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("read %s client options: %w", filepath.Base(dumpBinary), err)
 	}
 	credentialPath, cleanup, err := writeMySQLDefaultsFile(filepath.Dir(destination), connection)
 	if err != nil {
@@ -85,11 +94,9 @@ func (o *MySQLDatabaseOperator) Backup(
 	}()
 
 	report(10, "正在连接 MySQL")
-	command := exec.CommandContext(
-		ctx,
-		dumpBinary,
-		"--defaults-extra-file="+credentialPath,
-		"--protocol=TCP", "--host="+connection.Addr, "--port="+connection.Port, "--user="+connection.Root,
+	args := []string{
+		"--defaults-extra-file=" + credentialPath,
+		"--protocol=TCP", "--host=" + connection.Addr, "--port=" + connection.Port, "--user=" + connection.Root,
 		"--single-transaction",
 		"--quick",
 		"--routines",
@@ -97,11 +104,12 @@ func (o *MySQLDatabaseOperator) Backup(
 		"--triggers",
 		"--hex-blob",
 		"--add-drop-database",
-		"--set-gtid-purged=OFF",
-		"--databases",
-		"--",
-		library.Name,
-	)
+	}
+	if strings.Contains(string(help), "--set-gtid-purged") {
+		args = append(args, "--set-gtid-purged=OFF")
+	}
+	args = append(args, "--databases", "--", library.Name)
+	command := exec.CommandContext(ctx, dumpBinary, args...)
 	var stderr bytes.Buffer
 	command.Stderr = io.MultiWriter(log, &stderr)
 	gzipWriter, err := gzip.NewWriterLevel(output, gzip.BestSpeed)
@@ -121,7 +129,7 @@ func (o *MySQLDatabaseOperator) Backup(
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return context.DeadlineExceeded
 		}
-		return commandError("mysqldump", runErr, stderr.String())
+		return commandError(filepath.Base(dumpBinary), runErr, stderr.String())
 	}
 	if closeErr != nil {
 		return fmt.Errorf("finalize database backup compression: %w", closeErr)
@@ -156,7 +164,7 @@ func (o *MySQLDatabaseOperator) Restore(
 }
 
 func restoreMySQLArchive(ctx context.Context, library *models.Library, connection *models.Storage, source string, log io.Writer, report databasetask.ProgressReporter) error {
-	mysql, err := mysqlBinary("mysql")
+	mysql, err := mysqlBinary("mysql", "mariadb")
 	if err != nil {
 		return err
 	}
@@ -239,33 +247,37 @@ func loadMySQLLibrary(libraryID int64) (*models.Library, *models.Storage, error)
 	return &library, connection, nil
 }
 
-func mysqlBinary(name string) (string, error) {
-	if configured := strings.TrimSpace(os.Getenv("ONEINSTACK_MYSQL_BIN_DIR")); configured != "" {
-		candidate := filepath.Join(filepath.Clean(configured), name)
-		info, err := os.Stat(candidate)
-		if err != nil {
-			return "", fmt.Errorf("find %s: %w", name, err)
+func mysqlBinary(name string, aliases ...string) (string, error) {
+	names := append([]string{name}, aliases...)
+	configured := strings.TrimSpace(os.Getenv("ONEINSTACK_MYSQL_BIN_DIR"))
+	directories := []string{"/usr/local/mysql/bin", "/usr/bin"}
+	if configured != "" {
+		directories = []string{configured}
+	}
+	for _, directory := range directories {
+		for _, client := range names {
+			candidate := filepath.Join(directory, client)
+			info, err := os.Stat(candidate)
+			if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+				return candidate, nil
+			}
+			if configured != "" && !errors.Is(err, os.ErrNotExist) {
+				if err != nil {
+					return "", fmt.Errorf("find %s: %w", client, err)
+				}
+				return "", fmt.Errorf("%s is not an executable regular file", candidate)
+			}
 		}
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-			return "", fmt.Errorf("%s is not an executable regular file", candidate)
-		}
-		return candidate, nil
 	}
-	candidates := []string{
-		filepath.Join("/usr/local/mysql/bin", name),
-		filepath.Join("/usr/bin", name),
+	if configured != "" {
+		return "", fmt.Errorf("%s command is not installed in %s: %w", name, configured, os.ErrNotExist)
 	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil &&
-			info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
-			return candidate, nil
+	for _, client := range names {
+		if path, err := exec.LookPath(client); err == nil {
+			return path, nil
 		}
 	}
-	path, err := exec.LookPath(name)
-	if err != nil {
-		return "", fmt.Errorf("%s command is not installed: %w", name, err)
-	}
-	return path, nil
+	return "", fmt.Errorf("%s command is not installed: %w", name, exec.ErrNotFound)
 }
 
 func writeMySQLDefaultsFile(directory string, connection *models.Storage) (string, func(), error) {
