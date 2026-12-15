@@ -425,7 +425,7 @@ func TestApplyRequiresRecoveryWhenJournalExists(t *testing.T) {
 func TestRollbackRecoversTransactionStartedBeforeServiceStop(t *testing.T) {
 	fixture := newUpdateFixture(t)
 	manager := fixture.manager
-	if _, err := manager.beginSnapshot("20260726T140000.000000000Z", true); err != nil {
+	if _, err := manager.beginSnapshot("20260726T140000.000000000Z", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	status, err := manager.RollbackLast(context.Background())

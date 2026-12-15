@@ -49,10 +49,13 @@ type updateSnapshot struct {
 	WasActive         bool   `json:"wasActive"`
 	// ListeningPorts is the pre-switch listener baseline used to prove the
 	// update did not take a site or service down.
-	ListeningPorts []int             `json:"listeningPorts,omitempty"`
-	Files          map[string]string `json:"files"`
-	ManagedFiles   []string          `json:"managedFiles"`
-	CreatedAt      time.Time         `json:"createdAt"`
+	ListeningPorts []int `json:"listeningPorts,omitempty"`
+	// A retry after runtime recovery fails must not restore snapshots over
+	// data the old service has already started using again.
+	RollbackFilesRestored bool              `json:"rollbackFilesRestored,omitempty"`
+	Files                 map[string]string `json:"files"`
+	ManagedFiles          []string          `json:"managedFiles"`
+	CreatedAt             time.Time         `json:"createdAt"`
 }
 
 func NewManager(config Config) (*Manager, error) {
@@ -225,11 +228,10 @@ func (m *Manager) Apply(ctx context.Context) (finalStatus Status, finalErr error
 	if baselineErr != nil {
 		baselinePorts = nil
 	}
-	snapshot, err := m.beginSnapshot(operationID, wasActive)
+	snapshot, err := m.beginSnapshot(operationID, wasActive, baselinePorts)
 	if err != nil {
 		return m.fail(&status, fmt.Errorf("begin update snapshot: %w", err))
 	}
-	snapshot.ListeningPorts = baselinePorts
 	status.BackupPath = snapshot.BackupPath
 
 	rollbackOnFailure := func(cause error) (Status, error) {
@@ -460,6 +462,7 @@ func (m *Manager) RollbackLast(ctx context.Context) (Status, error) {
 	}
 	status, _ := m.Status()
 	status.RollbackAttempted = true
+	status.RollbackSucceeded = false
 	if err := m.rollback(ctx, snapshot); err != nil {
 		status.State = StateRollbackFailed
 		status.Message = "手动回滚失败：" + err.Error()
@@ -654,7 +657,7 @@ func (m *Manager) verifyCandidate(ctx context.Context, binary, expectedVersion s
 	return fmt.Errorf("candidate version output is missing Version field")
 }
 
-func (m *Manager) beginSnapshot(operationID string, wasActive bool) (updateSnapshot, error) {
+func (m *Manager) beginSnapshot(operationID string, wasActive bool, listeningPorts []int) (updateSnapshot, error) {
 	backupPath := filepath.Join(m.updateRoot(), "backups", operationID)
 	if err := os.MkdirAll(filepath.Dir(backupPath), 0700); err != nil {
 		return updateSnapshot{}, err
@@ -664,7 +667,7 @@ func (m *Manager) beginSnapshot(operationID string, wasActive bool) (updateSnaps
 	}
 	snapshot := updateSnapshot{
 		OperationID: operationID, BackupPath: backupPath, WasActive: wasActive,
-		Files: make(map[string]string), CreatedAt: m.now().UTC(),
+		ListeningPorts: listeningPorts, Files: make(map[string]string), CreatedAt: m.now().UTC(),
 	}
 	if err := m.writeJournal(snapshot); err != nil {
 		return updateSnapshot{}, err
@@ -710,7 +713,7 @@ func (m *Manager) populateSnapshot(snapshot updateSnapshot) (updateSnapshot, err
 }
 
 func (m *Manager) createSnapshot(operationID string, wasActive bool) (updateSnapshot, error) {
-	snapshot, err := m.beginSnapshot(operationID, wasActive)
+	snapshot, err := m.beginSnapshot(operationID, wasActive, nil)
 	if err != nil {
 		return updateSnapshot{}, err
 	}
@@ -867,10 +870,36 @@ func (m *Manager) ensureBinarySymlink(operationID string) error {
 }
 
 func (m *Manager) rollback(ctx context.Context, snapshot updateSnapshot) error {
+	if !snapshot.RollbackFilesRestored {
+		if err := m.restoreUpdateSnapshot(ctx, snapshot); err != nil {
+			return err
+		}
+		snapshot.RollbackFilesRestored = true
+		if err := m.writeJournal(snapshot); err != nil {
+			return fmt.Errorf("record restored update snapshot: %w", err)
+		}
+	}
+	if snapshot.WasActive {
+		if !m.service.IsActive(ctx) {
+			if err := m.service.Start(ctx); err != nil {
+				return fmt.Errorf("start old service: %w", err)
+			}
+		}
+		if err := m.health.WaitReady(ctx, m.config.HealthURL, m.config.HealthTimeout); err != nil {
+			return fmt.Errorf("old service health check: %w", err)
+		}
+	}
+	if err := m.verifyListeningPorts(ctx, snapshot.ListeningPorts); err != nil {
+		return fmt.Errorf("verify listeners after rollback: %w", err)
+	}
+	return nil
+}
+
+func (m *Manager) restoreUpdateSnapshot(ctx context.Context, snapshot updateSnapshot) error {
 	var failures []string
 	if m.service.IsActive(ctx) {
 		if err := m.service.Stop(ctx); err != nil {
-			failures = append(failures, "stop service: "+err.Error())
+			return fmt.Errorf("stop service: %w", err)
 		}
 	}
 	if snapshot.PreviousTarget != "" {
@@ -897,13 +926,6 @@ func (m *Manager) rollback(ctx context.Context, snapshot updateSnapshot) error {
 			if err := copyFile(backup, live, info.Mode().Perm()); err != nil {
 				failures = append(failures, "restore file: "+err.Error())
 			}
-		}
-	}
-	if snapshot.WasActive {
-		if err := m.service.Start(ctx); err != nil {
-			failures = append(failures, "start old service: "+err.Error())
-		} else if err := m.health.WaitReady(ctx, m.config.HealthURL, m.config.HealthTimeout); err != nil {
-			failures = append(failures, "old service health check: "+err.Error())
 		}
 	}
 	if len(failures) > 0 {
