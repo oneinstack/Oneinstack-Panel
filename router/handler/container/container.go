@@ -446,6 +446,19 @@ func CreateContainer(c *gin.Context) {
 		}
 		request.Ports = request.PortMappings
 	}
+	if request.Network != nil {
+		network := strings.TrimSpace(*request.Network)
+		if network == "" {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "network 不能为空，请填写网络名称", "network"))
+			return
+		}
+		if request.Networks == nil {
+			request.Networks = []string{network}
+		} else if len(request.Networks) != 1 || strings.TrimSpace(request.Networks[0]) != network {
+			core.HandleError(c, core.NewFieldError(core.ErrBadRequest, "network 和 networks 必须指定同一个网络", "networks"))
+			return
+		}
+	}
 	createRequest := containerService.ContainerCreateRequest{
 		Ports:  make([]containerService.PortMapping, 0, len(request.Ports)),
 		Mounts: make([]containerService.Mount, 0, len(request.Mounts)),
@@ -1663,11 +1676,6 @@ func operationError(c *gin.Context, err error) {
 		core.HandleErrorWithStatus(c, http.StatusConflict, core.NewErrorWithDetail(core.ErrConflict, "Docker 网络规则链缺失", containerService.ContainerActionFailureDetail(err)))
 		return
 	}
-	if errors.Is(err, containerService.ErrImagePreflightUnavailable) {
-		core.HandleError(c, core.NewErrorWithDetail(core.ErrServiceUnavailable, "镜像预检暂不可用", "创建任务尚未入队，请检查网络或仓库认证，或先拉取本地镜像"))
-		return
-	}
-
 	// Classify user-correctable Docker failures before generic error handling.
 	lower := strings.ToLower(err.Error())
 	if strings.Contains(lower, "no command specified") {

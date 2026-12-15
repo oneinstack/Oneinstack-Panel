@@ -618,6 +618,8 @@ var softwareOperationNames = map[string]string{
 }
 
 var englishBusinessTexts = map[string]string{
+	"Docker 网络规则链缺失，请在维护窗口恢复 Docker 网络后重试": "Docker firewall chains are missing. Restore Docker networking during a maintenance window and retry.",
+
 	"当前数据库服务器的安全授权规则要求转义后的库名不超过 64 字符，请缩短库名或减少下划线和百分号": "This database server requires safely escaped grant names to fit within 64 characters. Shorten the database name or use fewer underscores and percent signs.",
 	"数据库名称必须包含 1 到 64 个字符":                         "Database names must contain 1 to 64 characters.",
 	"数据库名称不能以空格结尾":                                 "Database names cannot end with a space.",

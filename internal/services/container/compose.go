@@ -2355,6 +2355,9 @@ func (s *Service) composeStream(ctx context.Context, target ComposeProjectTarget
 		if composePortConflict(err) {
 			return composeError(ErrComposePortConflict, "宿主机端口已被占用，请为 Compose 服务分配不同的宿主机端口后重试")
 		}
+		if DockerNetworkRulesMissing(err) {
+			return err
+		}
 		return composeError(ErrComposeOperationFailed, "Docker Compose 操作失败，请查看任务日志中的脱敏输出")
 	}
 	return nil

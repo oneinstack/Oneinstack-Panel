@@ -78,6 +78,7 @@ type ContainerCreateRequest struct {
 	Image         string                 `json:"image"`
 	Ports         []ContainerPortMapping `json:"ports,omitempty"`
 	PortMappings  []ContainerPortMapping `json:"portMappings,omitempty"`
+	Network       *string                `json:"network,omitempty"` // Compatibility alias for one network.
 	Networks      []string               `json:"networks,omitempty"`
 	IPv4          string                 `json:"ipv4,omitempty"`
 	IPv6          string                 `json:"ipv6,omitempty"`
