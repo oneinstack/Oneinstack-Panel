@@ -131,6 +131,17 @@ func (collector *ComponentHealthCollector) CollectServiceHealth(
 			if err != nil {
 				observation.Healthy = false
 				observation.ServiceState = "unknown"
+				// Report the exact recorded unit separately. A live unit alone cannot
+				// verify component identity or clear a discovery alert.
+				if errors.Is(err, errLegacyMetadataUnavailable) &&
+					serviceNamePattern.MatchString(probe.ServiceName) &&
+					serviceUnitName(probe.ServiceName) == serviceUnitName(definition.ServiceName) {
+					unit := serviceUnitName(probe.ServiceName)
+					if load, loadErr := systemdShowProperty(probeContext, unit, "LoadState"); loadErr == nil && load == "loaded" {
+						observation.LoadState = load
+						observation.ActiveState, _ = systemdShowProperty(probeContext, unit, "ActiveState")
+					}
+				}
 				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 					observation.Error = "本机服务状态探测超时"
 				} else {
