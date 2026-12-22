@@ -25,6 +25,7 @@ const (
 	maxBufferedTranslationResponse = 512 << 10
 	defaultTranslationFields       = 0 // zero means all eligible fields
 	defaultTranslationTimeout      = 120 * time.Second
+	maxReadTranslationWait         = 8 * time.Second
 )
 
 // ResponseTranslation adds a best-effort translation fallback for
@@ -43,13 +44,23 @@ func ResponseTranslation(service *translationservice.Service, maxFields, respons
 	}
 
 	return func(c *gin.Context) {
-		// Authentication must not wait for an external translation provider.
-		// Its menu labels and response messages use deterministic localization.
+		// Identity, menu labels and fixed templates use local translations.
+		// Never send custom names or raw monitoring samples to the provider.
 		if c.Request.URL.Path == "/v1/login" || RequestLocale(c) != i18n.LocaleEnUS {
 			c.Next()
 			return
 		}
+		if c.Request.Method == http.MethodGet {
+			switch c.Request.URL.Path {
+			case "/v1/auth/me", "/v1/access/matrix", "/v1/access/menus",
+				"/v1/security/fail2ban/templates", "/v1/sys/info", "/v1/sys/monitor",
+				"/v1/monitor/metrics", "/v1/monitor/history":
+				c.Next()
+				return
+			}
+		}
 
+		started := time.Now()
 		originalWriter := c.Writer
 		bufferedWriter := newTranslationResponseWriter(originalWriter, maxBufferedTranslationResponse)
 		c.Writer = bufferedWriter
@@ -61,8 +72,18 @@ func ResponseTranslation(service *translationservice.Service, maxFields, respons
 			return
 		}
 
-		translationContext, cancel := context.WithTimeout(c.Request.Context(), responseTimeout)
+		// Optional translation must fit inside the interactive read budget.
+		// Do not restart the clock after a slow handler or shorten its DB query.
+		deadline := time.Now().Add(responseTimeout)
+		if limit := started.Add(maxReadTranslationWait); c.Request.Method == http.MethodGet && limit.Before(deadline) {
+			deadline = limit
+		}
+		translationContext, cancel := context.WithDeadline(c.Request.Context(), deadline)
 		defer cancel()
+		if translationContext.Err() != nil {
+			bufferedWriter.commit(bufferedWriter.body.Bytes())
+			return
+		}
 		translatedBody, changed := translateJSONResponse(
 			translationContext,
 			service,

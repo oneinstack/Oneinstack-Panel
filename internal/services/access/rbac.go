@@ -158,6 +158,7 @@ var builtinPermissionEnglishNames = map[string]string{
 	PermissionCronWrite:                 "Modify scheduled tasks",
 	PermissionMonitoringRead:            "View monitoring data",
 	PermissionMonitoringWrite:           "Modify monitoring settings",
+	PermissionProcessTerminate:          "Terminate processes and process trees",
 	PermissionSystemRead:                "View system access settings",
 	PermissionSystemWrite:               "Modify system access settings",
 	PermissionConfigSnapshotRead:        "View configuration snapshots",
@@ -858,9 +859,9 @@ func (service *Service) loadMenuTree() ([]MenuNode, error) {
 	}
 	permissionsByMenu := make(map[uint64][]PermissionSummary)
 	for _, row := range rows {
-		permissionsByMenu[row.MenuID] = append(permissionsByMenu[row.MenuID], PermissionSummary{
-			Code: row.Code, Name: row.Name, Description: row.Description, Module: row.Module, Action: permissionAction(row.Code),
-		})
+		permissionsByMenu[row.MenuID] = append(permissionsByMenu[row.MenuID], permissionSummary(models.Permission{
+			Code: row.Code, Name: row.Name, Description: row.Description, Module: row.Module,
+		}))
 	}
 	return buildMenuTree(menus, permissionsByMenu), nil
 }

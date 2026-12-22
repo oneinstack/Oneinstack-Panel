@@ -134,6 +134,10 @@ func (s *Service) TranslateBatch(ctx context.Context, sourceLocale, targetLocale
 	pending := make([]pendingText, 0, len(texts))
 	segments := make(map[string]struct{})
 	for _, text := range texts {
+		if err := ctx.Err(); err != nil {
+			outcomes[text] = Outcome{Translated: text, Err: err}
+			continue
+		}
 		value := text
 		outcomes[text] = Outcome{Translated: text}
 		if strings.TrimSpace(value) == "" || !containsNonEnglish(value) {
@@ -152,7 +156,7 @@ func (s *Service) TranslateBatch(ctx context.Context, sourceLocale, targetLocale
 			continue
 		}
 		persistentKey := persistentCacheKey(key)
-		if translated, ok := s.persistent.get(persistentKey, currentSource, target); ok && isValidCachedTranslation(translated, value) {
+		if translated, ok := s.persistent.get(ctx, persistentKey, currentSource, target); ok && isValidCachedTranslation(translated, value) {
 			s.cache.set(key, translated)
 			outcomes[text] = Outcome{Translated: translated}
 			continue
@@ -198,6 +202,10 @@ func (s *Service) TranslateBatch(ctx context.Context, sourceLocale, targetLocale
 	sort.Strings(requested)
 	segmentOutcomes := s.translateSegments(ctx, sourceLocale, targetLocale, requested)
 	for _, item := range pending {
+		if err := ctx.Err(); err != nil {
+			outcomes[item.original] = Outcome{Translated: item.original, Err: err}
+			continue
+		}
 		var assembled strings.Builder
 		complete := true
 		for _, part := range item.parts {
@@ -227,7 +235,7 @@ func (s *Service) TranslateBatch(ctx context.Context, sourceLocale, targetLocale
 			continue
 		}
 		s.cache.set(item.key, translated)
-		s.persistent.set(item.persistentKey, item.source, item.target, translated)
+		s.persistent.set(ctx, item.persistentKey, item.source, item.target, translated)
 		outcomes[item.original] = Outcome{Translated: translated}
 	}
 	return outcomes

@@ -18,7 +18,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -54,7 +53,7 @@ type centerClient struct {
 	http                *http.Client
 	identity            panelIdentity
 	now                 func() time.Time
-	registrationMu      sync.Mutex
+	registrationGate    chan struct{}
 	registered          bool
 	registrationBlocked bool
 	nextRegistrationAt  time.Time
@@ -128,10 +127,11 @@ func newCenterClient(ctx context.Context, cfg centerClientConfig) (*centerClient
 		timeout = 15 * time.Second
 	}
 	client := &centerClient{
-		baseURL:  baseURL,
-		http:     &http.Client{Timeout: timeout},
-		identity: identity,
-		now:      time.Now,
+		registrationGate: make(chan struct{}, 1),
+		baseURL:          baseURL,
+		http:             &http.Client{Timeout: timeout},
+		identity:         identity,
+		now:              time.Now,
 	}
 	activationPath := resolveTranslationPath(cfg.InstallDir, cfg.ActivationCodeFile, defaultTranslationActivationPath, defaultTranslationActivationRelativePath)
 	activationCode, readErr := readActivationCode(activationPath)
@@ -139,7 +139,7 @@ func newCenterClient(ctx context.Context, cfg centerClientConfig) (*centerClient
 		if err := client.enroll(ctx, activationCode); err != nil {
 			return nil, err
 		}
-		client.markRegistrationSuccess()
+		client.registered = true
 		if err := removeActivationCode(activationPath); err != nil {
 			return nil, err
 		}
@@ -276,18 +276,17 @@ func (c *centerClient) register(ctx context.Context) error {
 	return nil
 }
 
-func (c *centerClient) markRegistrationSuccess() {
-	c.registrationMu.Lock()
-	defer c.registrationMu.Unlock()
-	c.registered = true
-	c.registrationBlocked = false
-	c.nextRegistrationAt = time.Time{}
-	c.registrationDelay = 0
-}
-
 func (c *centerClient) ensureRegistered(ctx context.Context) error {
-	c.registrationMu.Lock()
-	defer c.registrationMu.Unlock()
+	// A slow registration must not hold other requests past their own deadlines.
+	select {
+	case c.registrationGate <- struct{}{}:
+		defer func() { <-c.registrationGate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.registered {
 		return nil
 	}

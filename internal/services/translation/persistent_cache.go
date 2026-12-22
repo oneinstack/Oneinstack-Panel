@@ -1,6 +1,7 @@
 package translation
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -44,12 +45,12 @@ func persistentCacheKey(raw string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func (c *persistentCache) get(key, sourceLanguage, targetLanguage string) (string, bool) {
+func (c *persistentCache) get(ctx context.Context, key, sourceLanguage, targetLanguage string) (string, bool) {
 	if c == nil || c.db == nil {
 		return "", false
 	}
 	var entry models.TranslationCache
-	result := c.db.Where(
+	result := c.db.WithContext(ctx).Where(
 		"cache_key = ? AND provider = ? AND model = ? AND field = ? AND source_language = ? AND target_language = ? AND expires_at > ?",
 		key, c.provider, c.model, c.field, sourceLanguage, targetLanguage, time.Now().UTC(),
 	).First(&entry)
@@ -62,7 +63,7 @@ func (c *persistentCache) get(key, sourceLanguage, targetLanguage string) (strin
 	return entry.TranslatedText, entry.TranslatedText != ""
 }
 
-func (c *persistentCache) set(key, sourceLanguage, targetLanguage, translated string) {
+func (c *persistentCache) set(ctx context.Context, key, sourceLanguage, targetLanguage, translated string) {
 	if c == nil || c.db == nil || translated == "" {
 		return
 	}
@@ -79,7 +80,7 @@ func (c *persistentCache) set(key, sourceLanguage, targetLanguage, translated st
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	result := c.db.Clauses(clause.OnConflict{
+	result := c.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "cache_key"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"provider", "model", "field", "source_language", "target_language",
@@ -89,7 +90,7 @@ func (c *persistentCache) set(key, sourceLanguage, targetLanguage, translated st
 	if result.Error != nil {
 		return
 	}
-	c.cleanup(now)
+	c.cleanup(ctx, now)
 }
 
 func (c *persistentCache) delete(key, sourceLanguage, targetLanguage string) {
@@ -102,7 +103,7 @@ func (c *persistentCache) delete(key, sourceLanguage, targetLanguage string) {
 	).Delete(&models.TranslationCache{})
 }
 
-func (c *persistentCache) cleanup(now time.Time) {
+func (c *persistentCache) cleanup(ctx context.Context, now time.Time) {
 	if c == nil || c.db == nil || c.max <= 0 {
 		return
 	}
@@ -114,18 +115,18 @@ func (c *persistentCache) cleanup(now time.Time) {
 	c.lastCleanup = now
 	c.cleanupMu.Unlock()
 
-	if err := c.db.Where("expires_at <= ?", now).Delete(&models.TranslationCache{}).Error; err != nil {
+	if err := c.db.WithContext(ctx).Where("expires_at <= ?", now).Delete(&models.TranslationCache{}).Error; err != nil {
 		return
 	}
 	var count int64
-	if err := c.db.Model(&models.TranslationCache{}).Count(&count).Error; err != nil {
+	if err := c.db.WithContext(ctx).Model(&models.TranslationCache{}).Count(&count).Error; err != nil {
 		return
 	}
 	if count <= int64(c.max) {
 		return
 	}
 	deleteCount := count - int64(c.max)
-	_ = c.db.Exec(
+	_ = c.db.WithContext(ctx).Exec(
 		"DELETE FROM translation_cache WHERE id IN (SELECT id FROM translation_cache ORDER BY expires_at ASC, id ASC LIMIT ?)",
 		deleteCount,
 	)
