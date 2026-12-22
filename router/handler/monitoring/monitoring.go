@@ -102,7 +102,9 @@ func Metrics(c *gin.Context) {
 		return
 	}
 	limit := optionalInt(c.Query("limit"), 2000)
-	result, err := manager.Metrics(from, to, limit)
+	started := time.Now()
+	result, err := manager.MetricsContext(c.Request.Context(), from, to, limit)
+	c.Set("metricsQueryDuration", time.Since(started))
 	writeResult(c, result, err)
 }
 
@@ -491,6 +493,11 @@ func resolveHistoryRange(from, to, now time.Time) (time.Time, time.Time, error) 
 }
 
 func writeResult(c *gin.Context, result interface{}, err error) {
+	// A page switch can interrupt the database scan when the client disconnects.
+	if c.Request.Method == http.MethodGet && errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled) {
+		c.AbortWithStatus(499)
+		return
+	}
 	if err != nil {
 		core.HandleError(c, core.WrapError(err, core.ErrInternalError, monitoringOperationMessage(c)))
 		return

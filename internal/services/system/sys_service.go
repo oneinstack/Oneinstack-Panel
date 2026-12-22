@@ -1,11 +1,14 @@
 package system
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	stdnet "net"
+	"net/netip"
 	"oneinstack/app"
 	"oneinstack/core"
 	"oneinstack/internal/crypto"
@@ -119,7 +122,11 @@ type snapshotRead[T any] struct {
 	err   error
 }
 
-func (cache *snapshotCache[T]) read(fresh, maxAge time.Duration, collect func() (T, error)) (T, error) {
+func (cache *snapshotCache[T]) read(ctx context.Context, fresh, maxAge time.Duration, collect func() (T, error)) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	cache.mu.Lock()
 	age := time.Since(cache.sampledAt)
 	value := cache.value
@@ -146,8 +153,14 @@ func (cache *snapshotCache[T]) read(fresh, maxAge time.Duration, collect func() 
 	if age < maxAge {
 		return value, nil
 	}
-	<-call.done
-	return call.value, call.err
+	// A timeout stops this waiter only. Keep pending so a stalled mount
+	// cannot start another shared probe on every poll.
+	select {
+	case <-call.done:
+		return call.value, call.err
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
 }
 
 var (
@@ -176,8 +189,8 @@ func collectCPUHardware() (cpuHardware, error) {
 	return hardware, nil
 }
 
-func GetSystemMonitor() (map[string]interface{}, error) {
-	return monitorSnapshot.read(4*time.Second, 10*time.Second, collectSystemMonitor)
+func GetSystemMonitor(ctx context.Context) (map[string]interface{}, error) {
+	return monitorSnapshot.read(ctx, 4*time.Second, 10*time.Second, collectSystemMonitor)
 }
 
 func collectSystemMonitor() (map[string]interface{}, error) {
@@ -193,7 +206,7 @@ func collectSystemMonitor() (map[string]interface{}, error) {
 	if diskErr != nil {
 		return nil, diskErr
 	}
-	return map[string]interface{}{"network": network, "disk": disks}, nil
+	return map[string]interface{}{"network": network, "disk": disks, "sampled_at": time.Now().UTC()}, nil
 }
 
 func GetNetIOCounters() ([]output.NetworkStats, error) {
@@ -278,9 +291,36 @@ func GetDiskIOCounters() ([]*output.DiskIOSpeed, error) {
 	return speeds, nil
 }
 
+// Use local interfaces only. NAT mappings are not observable from the host.
+func interfaceAddresses() (public, private []string) {
+	addresses, err := stdnet.InterfaceAddrs()
+	if err != nil {
+		return nil, nil
+	}
+	shared := netip.MustParsePrefix("100.64.0.0/10")
+	seen := make(map[netip.Addr]bool)
+	for _, address := range addresses {
+		prefix, err := netip.ParsePrefix(address.String())
+		if err != nil {
+			continue
+		}
+		ip := prefix.Addr().Unmap()
+		if !ip.IsGlobalUnicast() || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		if ip.IsPrivate() || shared.Contains(ip) {
+			private = append(private, ip.String())
+		} else {
+			public = append(public, ip.String())
+		}
+	}
+	return public, private
+}
+
 // GetSystemInfo 获取系统信息和磁盘使用情况
-func GetSystemInfo() (*output.SystemInfo, error) {
-	return infoSnapshot.read(4*time.Second, 10*time.Second, collectSystemInfo)
+func GetSystemInfo(ctx context.Context) (*output.SystemInfo, error) {
+	return infoSnapshot.read(ctx, 4*time.Second, 10*time.Second, collectSystemInfo)
 }
 
 func collectSystemInfo() (*output.SystemInfo, error) {
@@ -289,7 +329,7 @@ func collectSystemInfo() (*output.SystemInfo, error) {
 		return nil, fmt.Errorf("collect host information: %w", err)
 	}
 	// CPU Info
-	hardware, err := cpuHardwareSnapshot.read(5*time.Minute, 5*time.Minute, collectCPUHardware)
+	hardware, err := cpuHardwareSnapshot.read(context.Background(), 5*time.Minute, 5*time.Minute, collectCPUHardware)
 	if err != nil {
 		return nil, err
 	}
@@ -344,10 +384,14 @@ func collectSystemInfo() (*output.SystemInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("collect network information: %w", err)
 	}
+	public, private := interfaceAddresses()
 	sysinfo := &output.SystemInfo{
-		HostInfo: info,
-		CPUInfo:  hardware.info,
-		CPU:      cpuPercent,
+		SampledAt:  time.Now().UTC(),
+		PublicIPs:  public,
+		PrivateIPs: private,
+		HostInfo:   info,
+		CPUInfo:    hardware.info,
+		CPU:        cpuPercent,
 		CPUSummary: &output.CPUSummary{
 			Total:         totalCores,
 			Used:          usedCores,

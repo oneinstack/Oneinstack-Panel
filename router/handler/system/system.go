@@ -1,10 +1,12 @@
 package system
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"oneinstack/core"
+	accessservice "oneinstack/internal/services/access"
 	auditservice "oneinstack/internal/services/audit"
 	configsnapshot "oneinstack/internal/services/configsnapshot"
 	safeservice "oneinstack/internal/services/safe"
@@ -13,6 +15,7 @@ import (
 	"oneinstack/router/input"
 	"oneinstack/router/middleware"
 	"oneinstack/router/session"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -21,15 +24,41 @@ type publicBaseInfoResponse struct {
 	Title string `json:"title"`
 }
 
+// Leave room for the response before the dashboard's 10-second XHR deadline.
+const dashboardSampleTimeout = 8 * time.Second
+
+func handleSampleWaitError(c *gin.Context, err error, timeoutMessage string) bool {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		core.HandleError(c, core.NewError(core.ErrTaskTimeout, timeoutMessage))
+	case errors.Is(err, context.Canceled):
+		// The client disconnected. Avoid logging the unwritten response as 200.
+		c.AbortWithStatus(499)
+	default:
+		return false
+	}
+	return true
+}
+
 func GetSystemInfo(c *gin.Context) {
-	info, err := system.GetSystemInfo()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), dashboardSampleTimeout)
+	defer cancel()
+	info, err := system.GetSystemInfo(ctx)
 	if err != nil {
+		if handleSampleWaitError(c, err, "等待系统资源采样超时，请稍后重试") {
+			return
+		}
 		log.Printf("get system info failed: %v", err)
 		appErr := core.WrapError(err, core.ErrSystemError, "获取系统信息失败")
 		core.HandleError(c, appErr)
 		return
 	}
-	core.HandleSuccess(c, info)
+	// Redact only the response copy. The snapshot is shared across requests.
+	response := *info
+	if access, ok := middleware.UserAccess(c); !ok || !access.HasPermission(accessservice.PermissionSystemRead) {
+		response.PublicIPs, response.PrivateIPs = nil, nil
+	}
+	core.HandleSuccess(c, response)
 }
 
 func GetRuntimeStatus(c *gin.Context) {
@@ -37,8 +66,13 @@ func GetRuntimeStatus(c *gin.Context) {
 }
 
 func GetSystemMonitor(c *gin.Context) {
-	monitor, err := system.GetSystemMonitor()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), dashboardSampleTimeout)
+	defer cancel()
+	monitor, err := system.GetSystemMonitor(ctx)
 	if err != nil {
+		if handleSampleWaitError(c, err, "等待网络和磁盘采样超时，请稍后重试") {
+			return
+		}
 		appErr := core.WrapError(err, core.ErrInternalError, "获取系统监控信息失败")
 		core.HandleError(c, appErr)
 		return

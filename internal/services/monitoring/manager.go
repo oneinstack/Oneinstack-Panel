@@ -645,13 +645,17 @@ func (manager *Manager) attachRuleStates(rules []*models.MonitorRule) error {
 }
 
 func (manager *Manager) Metrics(from, to time.Time, limit int) ([]models.MetricSample, error) {
+	return manager.MetricsContext(context.Background(), from, to, limit)
+}
+
+func (manager *Manager) MetricsContext(ctx context.Context, from, to time.Time, limit int) ([]models.MetricSample, error) {
 	if limit < 1 {
 		limit = 2000
 	}
 	if limit > 10000 {
 		limit = 10000
 	}
-	query := manager.db.Order("captured_at DESC").Order("id DESC").Limit(limit)
+	query := manager.db.WithContext(ctx).Order("captured_at DESC").Order("id DESC").Limit(limit)
 	if !from.IsZero() {
 		query = query.Where("captured_at >= ?", from.UTC())
 	}

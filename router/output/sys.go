@@ -11,6 +11,9 @@ import (
 
 // SystemInfo 用于承载系统和磁盘相关信息的数据结构
 type SystemInfo struct {
+	SampledAt     time.Time              `json:"sampled_at"`
+	PublicIPs     []string               `json:"public_ips,omitempty"`
+	PrivateIPs    []string               `json:"private_ips,omitempty"`
 	HostInfo      *host.InfoStat         `json:"host_info"`
 	CPU           []float64              `json:"cpu_usage"`
 	CPUInfo       []cpu.InfoStat         `json:"cpu_info"`

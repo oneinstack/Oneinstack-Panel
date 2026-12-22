@@ -1476,6 +1476,8 @@ var englishErrorTexts = map[string]string{
 	"不支持的网站更新操作":                                "This website update action is not supported",
 	"自定义 Shell 以面板权限执行，必须显式确认风险":                "Custom Shell commands run with Panel privileges and require explicit risk confirmation",
 	"获取网站数量失败":                                  "Failed to retrieve the website count",
+	"等待系统资源采样超时，请稍后重试":                          "Timed out waiting for system resource data. Please retry shortly.",
+	"等待网络和磁盘采样超时，请稍后重试":                         "Timed out waiting for network and disk data. Please retry shortly.",
 	"获取进程列表超时":                                  "Retrieving the process list timed out",
 	"获取进程详情超时":                                  "Retrieving the process details timed out",
 	"证书签发参数不完整":                                 "The certificate issuance parameters are incomplete",

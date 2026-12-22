@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -39,6 +40,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// A browser may time out before receiving a server request ID. The client
+// tag is only for correlation, never an audit identity.
+func pollTag(tag string) string {
+	if len(tag) != 16 {
+		return ""
+	}
+	if _, err := hex.DecodeString(tag); err != nil {
+		return ""
+	}
+	return " poll=" + tag
+}
+
 func SetupRouter() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	if app.DB() != nil {
@@ -60,18 +73,21 @@ func SetupRouter() *gin.Engine {
 	} else {
 		_ = r.SetTrustedProxies(trustedProxies)
 	}
+	// Completion logs alone cannot distinguish a missing request from one
+	// still waiting in authentication, sampling or response processing.
+	r.Use(func(c *gin.Context) {
+		path := c.Request.URL.Path
+		if c.Request.Method == "GET" && (path == "/v1/sys/info" || path == "/v1/sys/monitor" || path == "/v1/monitor/metrics") {
+			tag := pollTag(c.GetHeader("X-Panel-Poll"))
+			timer := time.AfterFunc(3*time.Second, func() {
+				fmt.Fprintf(logOutput, "[HTTP-SLOW] GET %s pending=3s%s\n", path, tag)
+			})
+			defer timer.Stop()
+		}
+		c.Next()
+	})
 	r.Use(middleware.SecurityHeaders())
 	r.Use(middleware.Locale())
-	translationConfig := app.ONE_CONFIG.Translation
-	if translationService, err := translationservice.New(translationConfig, app.DB()); err == nil && translationService != nil {
-		r.Use(middleware.ResponseTranslation(
-			translationService,
-			translationConfig.MaxFieldsPerResponse,
-			translationConfig.ResponseTimeoutSeconds,
-		))
-	} else if translationConfig.Enabled && err != nil {
-		log.Printf("translation service initialization deferred: %v", err)
-	}
 	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{
 		Output: logOutput,
 		SkipPaths: []string{
@@ -82,17 +98,33 @@ func SetupRouter() *gin.Engine {
 			"/v1/log/runtime/stream",
 		},
 		Formatter: func(parameters gin.LogFormatterParams) string {
+			trace := pollTag(parameters.Request.Header.Get("X-Panel-Poll"))
+			if elapsed, ok := parameters.Keys["metricsQueryDuration"].(time.Duration); ok && parameters.Latency >= 3*time.Second {
+				trace += " metrics_query=" + elapsed.Round(time.Millisecond).String()
+			}
 			return fmt.Sprintf(
-				"[HTTP] %s %s %d %s %s\n",
+				"[HTTP] %s %s %d %s %s%s\n",
 				parameters.Method,
 				parameters.Path,
 				parameters.StatusCode,
 				parameters.Latency.Round(time.Millisecond),
-				parameters.ClientIP,
+				parameters.ClientIP, trace,
 			)
 		},
-	}), gin.Recovery())
+	}))
 
+	translationConfig := app.ONE_CONFIG.Translation
+	if translationService, err := translationservice.New(translationConfig, app.DB()); err == nil && translationService != nil {
+		r.Use(middleware.ResponseTranslation(
+			translationService,
+			translationConfig.MaxFieldsPerResponse,
+			translationConfig.ResponseTimeoutSeconds,
+		))
+	} else if translationConfig.Enabled && err != nil {
+		log.Printf("translation service initialization deferred: %v", err)
+	}
+
+	r.Use(gin.Recovery())
 	r.NoRoute(middleware.MidUiHandle)
 	r.GET("/health/live", health.Live)
 	r.GET("/health/ready", health.Ready)
