@@ -1047,6 +1047,12 @@ func (sm *ScriptManager) runActionContext(
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
 			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				// Correlate unexpected signals with the host journal without logging arguments or environment.
+				if logContext.output != nil {
+					_, _ = fmt.Fprintf(logContext.output,
+						"ACTION_TERMINATED time=%s pid=%d signal=%d timeout=%s parent_canceled=false action_timeout=false\n",
+						time.Now().UTC().Format(time.RFC3339Nano), cmd.Process.Pid, status.Signal(), timeout)
+				}
 				return &ActionTerminatedError{Cause: runErr}
 			}
 		}
