@@ -861,7 +861,7 @@ func softwareStableAppError(code, locale string) *core.AppError {
 		},
 		"APACHE_SECURITY_UPDATE_REQUIRED": {
 			status: core.ErrResourceStateInvalid, message: "Apache 版本被安装安全策略禁止",
-			detail:     "Select a published Apache 2.4.71+ release with the required dependency security updates.",
+			detail:     "Select a published Apache 2.4.72+ release with the required dependency security updates.",
 			suggestion: "请刷新软件目录并选择已发布的受支持安全版本。", field: "version",
 		},
 		"ADMINER_SECURITY_UPDATE_REQUIRED": {

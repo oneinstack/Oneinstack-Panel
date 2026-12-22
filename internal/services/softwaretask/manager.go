@@ -2248,7 +2248,7 @@ func safeMessageForErrorCode(code string) string {
 	case "NODEJS_SECURITY_UPDATE_REQUIRED":
 		return "Node.js 安全升级未完成，请选择已发布的 Node.js 22.23.5+（22.x 分支），并先升级至受支持系统；Node.js 16 已停止安全维护，CentOS 7 不支持新装"
 	case "APACHE_SECURITY_UPDATE_REQUIRED":
-		return "Apache 安全升级未完成，请选择已发布的 Apache 2.4.71+ 组件包，并同步更新 nghttp2 和 APR-util 依赖"
+		return "Apache 安全升级未完成，请选择已发布的 Apache 2.4.72+ 组件包，并同步更新 nghttp2 和 APR-util 依赖"
 	case "ADMINER_SECURITY_UPDATE_REQUIRED":
 		return "Adminer 安全升级未完成，请选择已发布的 Adminer 6.3.1+，并使用 PHP 5.4+；旧版本存在 SQLite 文件写入及 HTML 属性注入风险"
 	case "PHP_FPM_RELOAD_UNSUPPORTED":
