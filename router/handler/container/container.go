@@ -480,8 +480,8 @@ func CreateContainer(c *gin.Context) {
 	userID, _ := middleware.AuthenticatedUserID(c)
 	task, err := createTaskManager.Submit(containerService.TaskRequest{Operation: models.ContainerTaskOperationCreate, Create: &createRequest, Image: request.Image}, userID)
 	if err != nil {
-		recordAction(c, "container.create", http.StatusBadRequest, err)
 		operationError(c, err)
+		recordAction(c, "container.create", c.Writer.Status(), err)
 		return
 	}
 	recordAction(c, "container.create", http.StatusAccepted, nil)
